@@ -1,0 +1,143 @@
+#!/usr/bin/env node
+
+// Load environment variables from .env file
+require('dotenv').config();
+
+const { Command } = require('commander');
+const { sendBot } = require('./send-bot');
+const { getApiKey, getRegion, getGcsBucket, getGeminiModelName } = require('./utils/config');
+
+const program = new Command();
+
+program
+  .name('shrod')
+  .description('CLI tool for Recall.ai bot management and transcript processing')
+  .version('1.0.0');
+
+program
+  .command('send <meeting-url>')
+  .description('Send a bot to join a meeting')
+  .option('--bot-name <name>', 'Bot display name', 'Atlas')
+  .option('--region <region>', 'API region (us-west-2 or us-east-1)', getRegion())
+  .option('--api-key <key>', 'Recall.ai API key (overrides RECALL_API_KEY env var)')
+  .option('--json', 'Output response as JSON')
+  .option('--verbose', 'Enable verbose logging for debugging')
+  .action(async (meetingUrl, options) => {
+    try {
+      // Get API key from option or environment
+      const apiKey = options.apiKey || getApiKey();
+      if (!apiKey) {
+        process.exit(1);
+      }
+
+      // Send bot
+      const response = await sendBot({
+        meetingUrl,
+        apiKey,
+        botName: options.botName,
+        region: options.region,
+        verbose: options.verbose
+      });
+
+      // Output result
+      if (options.json) {
+        console.log(JSON.stringify(response, null, 2));
+      } else {
+        console.log(`✓ Bot created successfully`);
+        console.log(`  ID: ${response.id}`);
+        console.log(`  Bot Name: ${response.bot_name}`);
+
+        // Handle meeting_url being either string or object
+        const meetingUrl = typeof response.meeting_url === 'string'
+          ? response.meeting_url
+          : JSON.stringify(response.meeting_url);
+        console.log(`  Meeting URL: ${meetingUrl}`);
+
+        if (response.status_changes && response.status_changes.length > 0) {
+          const latestStatus = response.status_changes[response.status_changes.length - 1];
+          console.log(`  Status: ${latestStatus.code}`);
+        }
+      }
+
+      // Verbose output
+      if (options.verbose && !options.json) {
+        console.log('\n--- Full Response ---');
+        console.log(JSON.stringify(response, null, 2));
+      }
+
+      process.exit(0);
+    } catch (error) {
+      // Error handling
+      if (options.json) {
+        console.error(JSON.stringify({ error: error.message }, null, 2));
+      } else {
+        console.error(`✗ Error: ${error.message}`);
+
+        // Verbose error details
+        if (options.verbose) {
+          console.error('\n--- Error Details ---');
+          if (error.response && error.response.data) {
+            console.error('Response data:', JSON.stringify(error.response.data, null, 2));
+          }
+          if (error.stack) {
+            console.error('Stack trace:', error.stack);
+          }
+        }
+      }
+      process.exit(1);
+    }
+  });
+
+// Download recordings command
+program
+  .command('download')
+  .description('Download all Recall.ai recordings to GCS')
+  .option('--dry-run', 'List recordings without downloading')
+  .option('--no-delete', 'Skip Recall.ai deletion after upload')
+  .option('--bucket <name>', 'Override GCS bucket', getGcsBucket())
+  .option('--api-key <key>', 'Override RECALL_API_KEY env var')
+  .option('--json', 'Output as JSON')
+  .option('--verbose', 'Enable debug logging')
+  .action(async (options) => {
+    const { execute } = require('./commands/download-recordings');
+    await execute(options);
+  });
+
+// Transcribe recordings command
+program
+  .command('transcribe')
+  .description('Trigger async transcription for Recall.ai recordings')
+  .option('--dry-run', 'List recordings needing transcription')
+  .option('--language <code>', 'Language code', 'auto')
+  .option('--api-key <key>', 'Override RECALL_API_KEY env var')
+  .option('--json', 'Output as JSON')
+  .option('--verbose', 'Enable debug logging')
+  .action(async (options) => {
+    const { execute } = require('./commands/transcribe-recordings');
+    await execute(options);
+  });
+
+// Format transcripts command
+program
+  .command('format')
+  .description('Format transcript JSON to readable text files')
+  .option('--dry-run', 'Preview without writing')
+  .option('--force', 'Overwrite existing files')
+  .option('--bucket <name>', 'Override GCS bucket', getGcsBucket())
+  .option('--path <gcs-path>', 'Process single folder')
+  .option('--model <name>', 'Gemini model override', getGeminiModelName())
+  .option('--output-dir <dir>', 'Local output directory', './transcripts')
+  .option('--json', 'Output as JSON')
+  .option('--verbose', 'Enable debug logging')
+  .action(async (options) => {
+    const { execute } = require('./commands/format-transcripts');
+    await execute(options);
+  });
+
+// Parse arguments
+program.parse(process.argv);
+
+// Show help if no command provided
+if (!process.argv.slice(2).length) {
+  program.help();
+}
