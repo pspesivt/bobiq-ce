@@ -1,0 +1,293 @@
+#!/usr/bin/env bash
+#
+# Initialize GCP infrastructure for Schrodinger
+#
+# Sets up: APIs, IAM roles, GCS bucket + lifecycle.
+# Idempotent - safe to run multiple times.
+#
+# Execution order:
+#   1. Load .env, validate vars
+#   2. Ensure running as human user (not SA from previous run)
+#   3. Set project, enable required GCP APIs
+#   4. Grant SA required IAM roles
+#   5. Activate SA (if credentials file exists)
+#   6. Create bucket + lifecycle
+#   7. Print summary
+#
+# Requires: gcloud CLI authenticated as a user with Owner/Editor access
+# Reads: .env from project root
+
+set -euo pipefail
+
+# Colors
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+CYAN='\033[0;36m'
+NC='\033[0m'
+
+# Resolve script directory and project root
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
+
+# Load .env from project root
+if [[ -f "$PROJECT_ROOT/.env" ]]; then
+  set -a
+  source "$PROJECT_ROOT/.env"
+  set +a
+else
+  echo -e "${RED}Error: .env file not found at $PROJECT_ROOT/.env${NC}"
+  echo "Copy .env.example to .env and configure your values."
+  exit 1
+fi
+
+# Validate required vars
+if [[ -z "${GCP_PROJECT:-}" ]]; then
+  echo -e "${RED}Error: GCP_PROJECT not set in .env${NC}"
+  exit 1
+fi
+
+if [[ -z "${GCS_BUCKET_NAME:-}" ]]; then
+  echo -e "${RED}Error: GCS_BUCKET_NAME not set in .env${NC}"
+  exit 1
+fi
+
+LOCATION="${GCS_LOCATION:-us-west1}"
+
+echo "=== GCP Infrastructure Setup ==="
+echo "Project:  $GCP_PROJECT"
+echo "Bucket:   $GCS_BUCKET_NAME"
+echo "Location: $LOCATION"
+echo ""
+
+# ──────────────────────────────────────────────
+# Step 1: Ensure we're running as a human user (not SA)
+# ──────────────────────────────────────────────
+# gcloud persists the active account across sessions. If the old init script
+# (or a previous run) activated the SA, we're still running as the SA now.
+# API enablement and IAM grants require Owner/Editor — the SA can't do that.
+
+ACTIVE_ACCOUNT=$(gcloud auth list --filter="status:ACTIVE" --format="value(account)" 2>/dev/null || true)
+
+if [[ "$ACTIVE_ACCOUNT" == *"iam.gserviceaccount.com"* ]]; then
+  echo -e "${YELLOW}Active account is a service account: $ACTIVE_ACCOUNT${NC}"
+  echo "  Admin operations (API enablement, IAM grants) require a human user."
+
+  # Find a non-SA account from gcloud auth list
+  HUMAN_ACCOUNT=$(gcloud auth list --format="value(account)" 2>/dev/null | grep -v "iam.gserviceaccount.com" | head -1 || true)
+
+  if [[ -n "$HUMAN_ACCOUNT" ]]; then
+    echo "  Switching to: $HUMAN_ACCOUNT"
+    gcloud config set account "$HUMAN_ACCOUNT" --quiet
+  else
+    echo -e "${RED}Error: No human user account found in gcloud auth list${NC}"
+    echo "Run: gcloud auth login"
+    echo "Then re-run this script."
+    exit 1
+  fi
+else
+  echo "Active account: $ACTIVE_ACCOUNT"
+fi
+
+# ──────────────────────────────────────────────
+# Step 2: Set project (as human user)
+# ──────────────────────────────────────────────
+gcloud config set project "$GCP_PROJECT" --quiet
+
+# ──────────────────────────────────────────────
+# Step 3: Enable required GCP APIs (as human user)
+# ──────────────────────────────────────────────
+REQUIRED_APIS=(
+  secretmanager.googleapis.com
+  cloudfunctions.googleapis.com
+  cloudscheduler.googleapis.com
+  cloudbuild.googleapis.com
+  run.googleapis.com
+  artifactregistry.googleapis.com
+)
+
+echo "--- Enabling GCP APIs ---"
+for api in "${REQUIRED_APIS[@]}"; do
+  if gcloud services list --enabled --filter="config.name:$api" --format="value(config.name)" 2>/dev/null | grep -q "$api"; then
+    echo -e "  ${GREEN}✓${NC} $api (already enabled)"
+  else
+    echo -n "  Enabling $api..."
+    gcloud services enable "$api" --quiet
+    echo -e " ${GREEN}✓${NC}"
+  fi
+done
+echo ""
+
+# ──────────────────────────────────────────────
+# Step 4: Grant SA required IAM roles (as human user)
+# ──────────────────────────────────────────────
+SA_EMAIL=""
+
+if [[ -n "${GCS_CREDENTIALS_FILE:-}" ]]; then
+  if [[ ! -f "$GCS_CREDENTIALS_FILE" ]]; then
+    echo -e "${RED}Error: GCS_CREDENTIALS_FILE not found: $GCS_CREDENTIALS_FILE${NC}"
+    exit 1
+  fi
+
+  # Extract SA email from credentials JSON
+  SA_EMAIL=$(python3 -c "import json; print(json.load(open('$GCS_CREDENTIALS_FILE'))['client_email'])" 2>/dev/null || true)
+
+  if [[ -z "$SA_EMAIL" ]]; then
+    echo -e "${YELLOW}Warning: Could not extract SA email from $GCS_CREDENTIALS_FILE${NC}"
+    echo "Skipping IAM role grants. Grant roles manually if needed."
+  fi
+fi
+
+if [[ -n "$SA_EMAIL" ]]; then
+  REQUIRED_ROLES=(
+    roles/secretmanager.admin
+    roles/cloudfunctions.developer
+    roles/run.admin
+    roles/cloudscheduler.admin
+    roles/storage.admin
+    roles/iam.serviceAccountUser
+  )
+
+  echo "--- Granting IAM roles to $SA_EMAIL ---"
+  for role in "${REQUIRED_ROLES[@]}"; do
+    # Check if role is already bound
+    if gcloud projects get-iam-policy "$GCP_PROJECT" \
+        --flatten="bindings[].members" \
+        --filter="bindings.role:$role AND bindings.members:serviceAccount:$SA_EMAIL" \
+        --format="value(bindings.role)" 2>/dev/null | grep -q "$role"; then
+      echo -e "  ${GREEN}✓${NC} $role (already granted)"
+    else
+      echo -n "  Granting $role..."
+      gcloud projects add-iam-policy-binding "$GCP_PROJECT" \
+        --member="serviceAccount:$SA_EMAIL" \
+        --role="$role" \
+        --quiet >/dev/null
+      echo -e " ${GREEN}✓${NC}"
+    fi
+  done
+  echo ""
+else
+  echo -e "${YELLOW}--- Skipping IAM role grants (no service account credentials) ---${NC}"
+  echo "  Running as current gcloud user. Grant SA roles manually if needed."
+  echo ""
+fi
+
+# ──────────────────────────────────────────────
+# Step 5: Grant default compute SA required roles
+# ──────────────────────────────────────────────
+# Gen2 Cloud Functions run on Cloud Run as the default compute SA.
+# It needs permissions to build, read secrets, access GCS, and be invoked by Scheduler.
+PROJECT_NUMBER=$(gcloud projects describe "$GCP_PROJECT" --format="value(projectNumber)" 2>/dev/null || true)
+
+if [[ -n "$PROJECT_NUMBER" ]]; then
+  COMPUTE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+
+  # Roles needed by the default compute SA for Gen2 Cloud Functions:
+  # - cloudbuild.builds.builder: Cloud Build builds the function container
+  # - secretmanager.secretAccessor: Cloud Run reads secrets at runtime
+  # - storage.objectAdmin: functions read/write/list GCS objects
+  # - run.invoker: Cloud Scheduler invokes processNewRecordings via OIDC
+  COMPUTE_SA_ROLES=(
+    roles/cloudbuild.builds.builder
+    roles/secretmanager.secretAccessor
+    roles/storage.objectAdmin
+    roles/run.invoker
+  )
+
+  echo "--- Granting roles to default compute SA ($COMPUTE_SA) ---"
+  for role in "${COMPUTE_SA_ROLES[@]}"; do
+    if gcloud projects get-iam-policy "$GCP_PROJECT" \
+        --flatten="bindings[].members" \
+        --filter="bindings.role:$role AND bindings.members:serviceAccount:$COMPUTE_SA" \
+        --format="value(bindings.role)" 2>/dev/null | grep -q "$role"; then
+      echo -e "  ${GREEN}✓${NC} $role (already granted)"
+    else
+      echo -n "  Granting $role..."
+      gcloud projects add-iam-policy-binding "$GCP_PROJECT" \
+        --member="serviceAccount:$COMPUTE_SA" \
+        --role="$role" \
+        --quiet >/dev/null
+      echo -e " ${GREEN}✓${NC}"
+    fi
+  done
+  echo ""
+fi
+
+# ──────────────────────────────────────────────
+# Step 6: Activate service account (if credentials exist)
+# ──────────────────────────────────────────────
+if [[ -n "${GCS_CREDENTIALS_FILE:-}" ]]; then
+  echo "--- Activating service account ---"
+  echo "  $SA_EMAIL"
+  gcloud auth activate-service-account --key-file="$GCS_CREDENTIALS_FILE" --quiet
+  export GOOGLE_APPLICATION_CREDENTIALS="$GCS_CREDENTIALS_FILE"
+  echo -e "  ${GREEN}✓${NC} Service account activated"
+  echo ""
+else
+  echo -e "${YELLOW}Using active gcloud auth (no GCS_CREDENTIALS_FILE)${NC}"
+
+  if ! gcloud auth list --filter="status:ACTIVE" --format="value(account)" &>/dev/null; then
+    echo -e "${RED}Error: No active gcloud authentication${NC}"
+    echo "Run: gcloud auth login"
+    echo "Or set GCS_CREDENTIALS_FILE in .env"
+    exit 1
+  fi
+  echo ""
+fi
+
+# ──────────────────────────────────────────────
+# Step 7: Create GCS bucket + lifecycle
+# ──────────────────────────────────────────────
+echo "--- GCS Bucket ---"
+if gsutil ls -b "gs://$GCS_BUCKET_NAME" &>/dev/null; then
+  echo -e "  ${GREEN}✓${NC} Bucket gs://$GCS_BUCKET_NAME (already exists)"
+else
+  echo -n "  Creating bucket gs://$GCS_BUCKET_NAME..."
+  gsutil mb -p "$GCP_PROJECT" -l "$LOCATION" -b on "gs://$GCS_BUCKET_NAME"
+  echo -e " ${GREEN}✓${NC}"
+fi
+
+# Apply lifecycle policy (730-day auto-delete)
+LIFECYCLE_CONFIG=$(cat <<EOF
+{
+  "rule": [
+    {
+      "action": {"type": "Delete"},
+      "condition": {"age": 730}
+    }
+  ]
+}
+EOF
+)
+
+echo -n "  Setting lifecycle policy (730-day retention)..."
+echo "$LIFECYCLE_CONFIG" | gsutil lifecycle set /dev/stdin "gs://$GCS_BUCKET_NAME"
+echo -e " ${GREEN}✓${NC}"
+echo ""
+
+# ──────────────────────────────────────────────
+# Summary
+# ──────────────────────────────────────────────
+echo -e "${CYAN}=== Setup Summary ===${NC}"
+echo ""
+echo "  APIs enabled:"
+for api in "${REQUIRED_APIS[@]}"; do
+  echo "    - $api"
+done
+echo ""
+if [[ -n "$SA_EMAIL" ]]; then
+  echo "  Service account: $SA_EMAIL"
+  echo "  IAM roles granted:"
+  for role in "${REQUIRED_ROLES[@]}"; do
+    echo "    - $role"
+  done
+  echo ""
+fi
+echo "  Bucket: gs://$GCS_BUCKET_NAME ($LOCATION)"
+echo "  Lifecycle: 730-day auto-delete"
+echo ""
+echo -e "${GREEN}Infrastructure setup complete.${NC}"
+echo ""
+echo "Next steps:"
+echo "  1. Create secrets:  bash scripts/create-secrets.sh"
+echo "  2. Deploy functions: bash scripts/deploy-functions.sh"
