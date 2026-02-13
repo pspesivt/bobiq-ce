@@ -1,0 +1,14 @@
+# Cloud Function deployment exclusions
+.git/
+.claude/
+.env
+.env.example
+
+transcripts/
+assets/
+sandbox/
+analysis/
+docs/
+
+*.html
+*.md
