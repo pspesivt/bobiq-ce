@@ -26,18 +26,76 @@ function deepMerge(base, override) {
 }
 
 /**
- * Load complete bot setup configuration from assets/bot-setup.json
+ * Load complete bot setup configuration.
+ * @param {string} [tenantId] - Tenant ID. If provided (and not 'default'), tries assets/bot-setup.{tenantId}.json first.
  * @returns {Object} Bot setup config
  */
-function loadBotSetup() {
+function loadBotSetup(tenantId) {
+  const assetsDir = path.join(__dirname, '../../assets');
+
+  // Try tenant-specific config first
+  if (tenantId && tenantId !== 'default') {
+    const tenantPath = path.join(assetsDir, `bot-setup.${tenantId}.json`);
+    try {
+      const data = fs.readFileSync(tenantPath, 'utf8');
+      return JSON.parse(data);
+    } catch (_) {
+      // Fall through to default
+    }
+  }
+
+  // Default config
   try {
-    const setupPath = path.join(__dirname, '../../assets/bot-setup.json');
+    const setupPath = path.join(assetsDir, 'bot-setup.json');
     const setupData = fs.readFileSync(setupPath, 'utf8');
     return JSON.parse(setupData);
   } catch (error) {
     console.error('Error loading bot setup config:', error.message);
     return {};
   }
+}
+
+// Cached tenant registry
+let _tenantRegistry = null;
+
+/**
+ * Load tenant registry from assets/tenants.json
+ * @returns {Object} Tenant registry (tenantId -> { bot_name })
+ */
+function loadTenants() {
+  if (_tenantRegistry) return _tenantRegistry;
+  try {
+    const tenantsPath = path.join(__dirname, '../../assets/tenants.json');
+    _tenantRegistry = JSON.parse(fs.readFileSync(tenantsPath, 'utf8'));
+    return _tenantRegistry;
+  } catch (error) {
+    console.error('Error loading tenants.json:', error.message);
+    return {};
+  }
+}
+
+/**
+ * Get full tenant configuration (registry entry + bot setup).
+ * @param {string} tenantId - Tenant ID (e.g. 'myco', 'globex')
+ * @returns {{ tenantId: string, bot_name: string, botSetup: Object }}
+ */
+function getTenantConfig(tenantId) {
+  const tenants = loadTenants();
+  const entry = tenants[tenantId] || {};
+  return {
+    tenantId: tenantId || 'default',
+    bot_name: entry.bot_name || 'Atlas',
+    botSetup: loadBotSetup(tenantId)
+  };
+}
+
+/**
+ * Extract tenant ID from bot metadata.
+ * @param {Object} [botMetadata] - Bot metadata object from Recall.ai
+ * @returns {string} Tenant ID or 'default'
+ */
+function resolveTenantFromMetadata(botMetadata) {
+  return botMetadata?.tenant || 'default';
 }
 
 /**
@@ -129,6 +187,9 @@ module.exports = {
   deepMerge,
   loadBotSetup,
   loadBotImage,
+  loadTenants,
+  getTenantConfig,
+  resolveTenantFromMetadata,
   getApiKey,
   getRegion,
   validateMeetingUrl,
