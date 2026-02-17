@@ -5,7 +5,7 @@
  * Modified from cellery-backend to accept injected storage client.
  */
 
-const { getRegion } = require('../utils/config');
+const { getRegion, resolveTenantFromMetadata } = require('../utils/config');
 
 /**
  * Download all recordings from Recall.ai and upload to GCS
@@ -169,14 +169,18 @@ async function listAllRecordings(apiKey, baseUrl, logger) {
 /**
  * Process a single recording
  */
-async function processRecording(recording, { apiKey, baseUrl, bucket, deleteAfterUpload, logger }) {
+async function processRecording(recording, { apiKey, baseUrl, bucket, deleteAfterUpload, logger, botDetails: prefetchedBotDetails }) {
   const botId = recording.bot?.id;
   if (!botId) {
     throw new Error('Recording has no associated bot');
   }
 
+  // Fetch bot details early (or use pre-fetched) to resolve tenant before building GCS path
+  const botDetails = prefetchedBotDetails || await fetchBotDetails(apiKey, baseUrl, botId);
+  const tenant = resolveTenantFromMetadata(botDetails.metadata);
+
   const timestamp = recording.started_at || recording.created_at;
-  const gcsPath = buildGcsPath(timestamp, recording.id);
+  const gcsPath = buildGcsPath(timestamp, recording.id, tenant);
 
   const availableArtifacts = getAvailableArtifacts(recording);
   const availableFilenames = availableArtifacts.map(a => a.filename);
@@ -209,11 +213,9 @@ async function processRecording(recording, { apiKey, baseUrl, bucket, deleteAfte
   const existingArtifactList = existingMetadata?.download_info?.artifacts || [];
   const existingUpdateHistory = existingMetadata?.download_info?.update_history || [];
 
-  logger.info(`Processing ${recording.id} -> ${gcsPath}`);
+  logger.info(`Processing ${recording.id} -> ${gcsPath} (tenant: ${tenant})`);
   logger.info(`  Available: ${availableFilenames.join(', ')}`);
   logger.info(`  Missing: ${missingArtifacts.map(a => a.filename).join(', ')}`);
-
-  const botDetails = await fetchBotDetails(apiKey, baseUrl, botId);
 
   const newlyUploaded = [];
   const uploadErrors = [];
@@ -307,16 +309,20 @@ async function fetchBotDetails(apiKey, baseUrl, botId) {
 }
 
 /**
- * Build GCS path from timestamp: recordings/YYYY/MM/DD/HHmmss-{id}/
+ * Build GCS path from timestamp: {tenant}/recordings/YYYY/MM/DD/HHmmss-{id}/
+ * @param {string} timestamp - ISO timestamp
+ * @param {string} recordingId - Recording ID
+ * @param {string} [tenant] - Tenant ID. If null/undefined/'default', uses legacy 'recordings/' prefix.
  */
-function buildGcsPath(timestamp, recordingId) {
+function buildGcsPath(timestamp, recordingId, tenant) {
   const date = new Date(timestamp);
   const year = date.getUTCFullYear();
   const month = String(date.getUTCMonth() + 1).padStart(2, '0');
   const day = String(date.getUTCDate()).padStart(2, '0');
   const time = `${String(date.getUTCHours()).padStart(2, '0')}${String(date.getUTCMinutes()).padStart(2, '0')}${String(date.getUTCSeconds()).padStart(2, '0')}`;
 
-  return `recordings/${year}/${month}/${day}/${time}-${recordingId}/`;
+  const prefix = (tenant && tenant !== 'default') ? `${tenant}/` : '';
+  return `${prefix}recordings/${year}/${month}/${day}/${time}-${recordingId}/`;
 }
 
 /**
