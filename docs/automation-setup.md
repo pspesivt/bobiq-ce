@@ -72,9 +72,9 @@ bash scripts/deploy-functions.sh
    gcloud functions logs read handleRecallWebhook --region=us-west2 --limit=50
    ```
 
-3. Verify GCS has the transcript:
+3. Verify GCS has the transcript (tenant-prefixed):
    ```bash
-   gsutil ls gs://your-bucket/recordings/
+   gsutil ls gs://your-bucket/myco/recordings/
    ```
 
 4. Trigger scheduled sync manually:
@@ -86,14 +86,18 @@ bash scripts/deploy-functions.sh
 
 ```
 Recall.ai webhook (recording.done)
-  → handleRecallWebhook: trigger transcription + download video/audio
+  → handleRecallWebhook: trigger transcription
 
 Recall.ai webhook (transcript.done)
-  → handleRecallWebhook: download transcript + format with Gemini + delete from Recall
+  → handleRecallWebhook: fetch bot details → extract tenant from metadata
+  → download artifacts to {tenant}/recordings/...
+  → format with Gemini → delete from Recall
 
 Cloud Scheduler (every 4 hours)
-  → processNewRecordings: catch missed recordings, process up to 20
+  → processNewRecordings: catch missed recordings, resolve tenant per bot, process up to 20
 ```
+
+Tenant routing is automatic — bots tagged with `metadata.tenant` at creation time route recordings to the correct GCS prefix. See [multi-tenancy.md](multi-tenancy.md).
 
 State is tracked by GCS file presence: if `transcript.txt` exists in the recording folder, it's done.
 

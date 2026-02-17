@@ -5,7 +5,7 @@
 .env.example
 
 transcripts/
-assets/
+assets/img/
 sandbox/
 analysis/
 docs/

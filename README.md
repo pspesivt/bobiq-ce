@@ -74,11 +74,22 @@ Get the full API response as JSON:
 shrod send "https://zoom.us/j/123456789" --json
 ```
 
+### Multi-Tenant Usage
+
+Send a bot for a specific tenant:
+
+```bash
+shrod send "https://zoom.us/j/123456789" --tenant globex
+```
+
+Default tenant is `myco`. See [docs/multi-tenancy.md](docs/multi-tenancy.md) for details.
+
 ### All Options
 
 ```bash
 shrod send "https://zoom.us/j/123456789" \
   --bot-name "My Bot" \
+  --tenant myco \
   --region us-west-2 \
   --api-key "your-key" \
   --json
@@ -111,7 +122,7 @@ shrod send "https://teams.microsoft.com/l/meetup-join/..."
 ```
 ✓ Bot created successfully
   ID: 3fa85f64-5717-4562-b3fc-2c963f66afa6
-  Bot Name: Meeting Notetaker
+  Bot Name: Atlas
   Meeting URL: https://zoom.us/j/123456789
   Status: BOT_CREATED
 ```
@@ -122,7 +133,7 @@ shrod send "https://teams.microsoft.com/l/meetup-join/..."
 {
   "id": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
   "meeting_url": "https://zoom.us/j/123456789",
-  "bot_name": "Meeting Notetaker",
+  "bot_name": "Atlas",
   "status_changes": [
     {
       "code": "BOT_CREATED",
@@ -161,11 +172,21 @@ shrod/
 ├── src/
 │   ├── index.js           # CLI entry point
 │   ├── send-bot.js        # Core API logic
+│   ├── commands/           # download, transcribe, format commands
+│   ├── transcript/         # recall-downloader, transcriber, formatter
 │   └── utils/
-│       ├── config.js      # Configuration helpers
+│       ├── config.js      # Configuration + tenant helpers
+│       ├── gcs.js         # GCS utilities
 │       └── retry.js       # Retry logic
 ├── assets/
-│   └── send-bot-json.json # Bot image config
+│   ├── tenants.json               # Tenant registry
+│   ├── bot-setup.json             # Default bot config
+│   ├── bot-setup.myco.json        # myco tenant config (Atlas)
+│   └── bot-setup.globex.json     # globex tenant config (Beacon)
+├── functions/
+│   └── index.js           # Cloud Functions (webhook + scheduler)
+├── scripts/               # Deploy, infra, migration scripts
+├── docs/                  # Setup guides, multi-tenancy docs
 ├── package.json
 └── README.md
 ```

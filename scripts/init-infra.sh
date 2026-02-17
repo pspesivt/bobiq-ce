@@ -104,6 +104,7 @@ REQUIRED_APIS=(
   cloudbuild.googleapis.com
   run.googleapis.com
   artifactregistry.googleapis.com
+  calendar-json.googleapis.com
 )
 
 echo "--- Enabling GCP APIs ---"
@@ -239,11 +240,11 @@ fi
 # Step 7: Create GCS bucket + lifecycle
 # ──────────────────────────────────────────────
 echo "--- GCS Bucket ---"
-if gsutil ls -b "gs://$GCS_BUCKET_NAME" &>/dev/null; then
+if gcloud storage ls "gs://$GCS_BUCKET_NAME" &>/dev/null; then
   echo -e "  ${GREEN}✓${NC} Bucket gs://$GCS_BUCKET_NAME (already exists)"
 else
   echo -n "  Creating bucket gs://$GCS_BUCKET_NAME..."
-  gsutil mb -p "$GCP_PROJECT" -l "$LOCATION" -b on "gs://$GCS_BUCKET_NAME"
+  gcloud storage buckets create "gs://$GCS_BUCKET_NAME" --project="$GCP_PROJECT" --location="$LOCATION" --uniform-bucket-level-access
   echo -e " ${GREEN}✓${NC}"
 fi
 
@@ -261,7 +262,7 @@ EOF
 )
 
 echo -n "  Setting lifecycle policy (730-day retention)..."
-echo "$LIFECYCLE_CONFIG" | gsutil lifecycle set /dev/stdin "gs://$GCS_BUCKET_NAME"
+echo "$LIFECYCLE_CONFIG" | gcloud storage buckets update "gs://$GCS_BUCKET_NAME" --lifecycle-file=/dev/stdin
 echo -e " ${GREEN}✓${NC}"
 echo ""
 
