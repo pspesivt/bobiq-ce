@@ -41,6 +41,24 @@ gcloud functions deploy handleRecallWebhook \
 echo ""
 echo "Webhook function deployed."
 
+# Deploy Calendar OAuth callback (public - Google OAuth redirects to it)
+gcloud functions deploy handleCalendarOAuth \
+  --project="$PROJECT" \
+  --gen2 \
+  --source="$PROJECT_ROOT" \
+  --entry-point=handleCalendarOAuth \
+  --runtime=nodejs22 \
+  --trigger-http \
+  --allow-unauthenticated \
+  --memory=256MiB \
+  --timeout=30s \
+  --region="$REGION" \
+  --set-env-vars="GCS_BUCKET_NAME=$BUCKET,RECALL_REGION=$RECALL_REGION" \
+  --set-secrets="RECALL_API_KEY=RECALL_API_KEY:latest,GOOGLE_CLIENT_ID=GOOGLE_CLIENT_ID:latest,GOOGLE_CLIENT_SECRET=GOOGLE_CLIENT_SECRET:latest"
+
+echo ""
+echo "Calendar OAuth callback deployed."
+
 # Deploy scheduled processor (authenticated - only Cloud Scheduler calls it)
 gcloud functions deploy processNewRecordings \
   --project="$PROJECT" \

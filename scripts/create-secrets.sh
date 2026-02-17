@@ -2,7 +2,7 @@
 #
 # Create secrets in GCP Secret Manager from .env values.
 #
-# Creates: RECALL_API_KEY, GEMINI_API_KEY, RECALL_WEBHOOK_SECRET
+# Creates: RECALL_API_KEY, GEMINI_API_KEY, RECALL_WEBHOOK_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
 # Secrets without a real value in .env get a placeholder so deploy doesn't fail.
 #
 # Idempotent - creates new versions if secret exists, creates secret if not.
@@ -44,7 +44,7 @@ echo "Project: $GCP_PROJECT"
 echo ""
 
 # Secret names to create (env var name = secret name)
-SECRET_NAMES=(RECALL_API_KEY GEMINI_API_KEY GEMINI_MODEL_NAME RECALL_WEBHOOK_SECRET)
+SECRET_NAMES=(RECALL_API_KEY GEMINI_API_KEY GEMINI_MODEL_NAME RECALL_WEBHOOK_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET)
 
 CREATED=0
 UPDATED=0

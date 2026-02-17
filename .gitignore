@@ -25,3 +25,6 @@ npm-debug.log*
 !package.json
 !package-lock.json
 !assets/*.json
+
+# Auto-generated calendar config scripts (contain API keys)
+scripts/.patch-calendar-*

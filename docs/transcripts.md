@@ -121,14 +121,27 @@ summary: "Team discussed sprint progress and blockers."
 
 ## GCS structure
 
+Recordings are stored under tenant-prefixed paths:
+
 ```
-gs://bucket/recordings/YYYY/MM/DD/HHmmss-{recording-id}/
-├── metadata.json      # Download info
+gs://bucket/{tenant}/recordings/YYYY/MM/DD/HHmmss-{recording-id}/
+├── metadata.json      # Download info (includes bot.metadata.tenant)
 ├── video.mp4          # Recording
 ├── audio.mp3          # Audio only
 ├── transcript.json    # Raw Recall.ai format
 ├── participants.json  # Participant list
 └── transcript.txt     # Formatted output
+```
+
+Example paths:
+- `myco/recordings/2025/01/22/143000-abc123/` (Alex / Atlas)
+- `globex/recordings/2025/01/22/143000-ghi789/` (Jordan / Beacon)
+
+Use `--path` with tenant prefix to process specific tenants:
+
+```bash
+shrod format --path myco/recordings/     # Format myco recordings
+shrod format --path globex/recordings/  # Format globex recordings
 ```
 
 ## Account switching
