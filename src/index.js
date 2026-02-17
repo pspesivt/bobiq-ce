@@ -17,7 +17,8 @@ program
 program
   .command('send <meeting-url>')
   .description('Send a bot to join a meeting')
-  .option('--bot-name <name>', 'Bot display name', 'Atlas')
+  .option('--bot-name <name>', 'Bot display name (overrides tenant default)')
+  .option('--tenant <id>', 'Tenant identifier (myco, globex, etc.)', 'myco')
   .option('--region <region>', 'API region (us-west-2 or us-east-1)', getRegion())
   .option('--api-key <key>', 'Recall.ai API key (overrides RECALL_API_KEY env var)')
   .option('--json', 'Output response as JSON')
@@ -35,6 +36,7 @@ program
         meetingUrl,
         apiKey,
         botName: options.botName,
+        tenant: options.tenant,
         region: options.region,
         verbose: options.verbose
       });

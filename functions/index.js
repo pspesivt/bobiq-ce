@@ -20,6 +20,7 @@ let recallDownloader;
 let recallTranscriber;
 let transcriptFormatter;
 let configUtils;
+let calendar;
 
 function loadModules() {
   if (recallDownloader) return;
@@ -27,6 +28,7 @@ function loadModules() {
   recallTranscriber = require('../src/transcript/recall-transcriber');
   transcriptFormatter = require('../src/transcript/transcript-formatter');
   configUtils = require('../src/utils/config');
+  calendar = require('./calendar');
 }
 
 // ============================================================================
@@ -41,11 +43,17 @@ function getConfig() {
     geminiApiKey: process.env.GEMINI_API_KEY,
     geminiModelName: process.env.GEMINI_MODEL_NAME || 'gemini-2.5-flash-lite',
     webhookSecret: process.env.RECALL_WEBHOOK_SECRET,
+    googleClientId: process.env.GOOGLE_CLIENT_ID,
+    googleClientSecret: process.env.GOOGLE_CLIENT_SECRET,
   };
 }
 
 function getBaseUrl(region) {
   return `https://${region}.recall.ai/api/v1`;
+}
+
+function getBaseUrlV2(region) {
+  return `https://${region}.recall.ai/api/v2`;
 }
 
 // ============================================================================
@@ -158,20 +166,42 @@ async function handleRecallWebhook(req, res) {
   const event = typeof req.body === 'string' ? JSON.parse(req.body) : req.body;
   const eventType = event.event;
   const data = event.data;
-  const recordingId = data?.recording?.id || data?.data?.recording?.id;
 
-  if (!recordingId) {
-    logger.error('No recording ID in webhook payload', { event: eventType, keys: Object.keys(data || {}) });
-    res.status(400).send('Missing recording ID');
-    return;
-  }
-
-  logger.info(`Event: ${eventType}, Recording: ${recordingId}`);
+  logger.info(`Event: ${eventType}`);
 
   try {
-    const baseUrl = getBaseUrl(config.recallRegion);
     const storage = new Storage();
     const bucket = storage.bucket(config.gcsBucketName);
+
+    // Calendar V2 events — no recording ID needed
+    if (eventType === 'calendar.sync_events') {
+      const calendarId = data?.calendar_id;
+      const updatedAtGte = data?.updated_at;
+      if (!calendarId) {
+        logger.error('No calendar_id in calendar.sync_events payload');
+        res.status(400).send('Missing calendar_id');
+        return;
+      }
+      await calendar.handleSyncEvents(calendarId, updatedAtGte, {
+        config,
+        bucket,
+        logger,
+        getTenantConfig: configUtils.getTenantConfig,
+      });
+      res.status(200).send('OK');
+      return;
+    }
+
+    // Recording-based events — require recording ID
+    const recordingId = data?.recording?.id || data?.data?.recording?.id;
+    if (!recordingId) {
+      logger.error('No recording ID in webhook payload', { event: eventType, keys: Object.keys(data || {}) });
+      res.status(400).send('Missing recording ID');
+      return;
+    }
+
+    logger.info(`Recording: ${recordingId}`);
+    const baseUrl = getBaseUrl(config.recallRegion);
 
     if (eventType === 'recording.done') {
       await handleRecordingDone(recordingId, { config, baseUrl, bucket, logger });
@@ -183,7 +213,7 @@ async function handleRecallWebhook(req, res) {
 
     res.status(200).send('OK');
   } catch (err) {
-    logger.error(`Error handling ${eventType} for ${recordingId}: ${err.message}`);
+    logger.error(`Error handling ${eventType}: ${err.message}`);
     res.status(500).send('Internal error');
   }
 }
@@ -227,9 +257,19 @@ async function handleRecordingDone(recordingId, { config, baseUrl, bucket, logge
 async function handleTranscriptDone(recordingId, { config, baseUrl, bucket, logger }) {
   const recording = await fetchRecording(config.recallApiKey, baseUrl, recordingId);
 
-  // Build GCS path for this recording
+  // Fetch bot details early to resolve tenant
+  const botId = recording.bot?.id;
+  let botDetails = null;
+  let tenant = 'default';
+  if (botId) {
+    botDetails = await recallDownloader.fetchBotDetails(config.recallApiKey, baseUrl, botId);
+    tenant = configUtils.resolveTenantFromMetadata(botDetails.metadata);
+    logger.info(`Tenant: ${tenant}`);
+  }
+
+  // Build GCS path for this recording (tenant-prefixed)
   const timestamp = recording.started_at || recording.created_at;
-  const gcsPath = recallDownloader.buildGcsPath(timestamp, recordingId);
+  const gcsPath = recallDownloader.buildGcsPath(timestamp, recordingId, tenant);
 
   // Idempotency guard: skip if already fully processed
   const [transcriptTxtExists] = await bucket
@@ -258,6 +298,7 @@ async function handleTranscriptDone(recordingId, { config, baseUrl, bucket, logg
     bucket,
     deleteAfterUpload: false, // Delete after formatting, not before
     logger,
+    botDetails,
   });
 
   if (outcome.outcome === 'skipped' && outcome.reason === 'no_ready_artifacts') {
@@ -290,6 +331,125 @@ async function handleTranscriptDone(recordingId, { config, baseUrl, bucket, logg
     }
   } else {
     logger.error(`Transcript formatting failed for ${recordingId}: ${formatResult.error}`);
+  }
+}
+
+// ============================================================================
+// CALENDAR OAUTH CALLBACK
+// ============================================================================
+
+/**
+ * HTTP Cloud Function: handles Google OAuth callback for Calendar V2.
+ *
+ * Google redirects here after user consents. We:
+ *   1. Exchange auth code for refresh_token
+ *   2. Create a Recall V2 calendar with the refresh_token
+ *   3. Save calendar_id -> tenant mapping in GCS
+ *   4. Redirect user to success/error URL
+ */
+async function handleCalendarOAuth(req, res) {
+  loadModules();
+  const config = getConfig();
+  const logger = createLogger('calendar-oauth');
+
+  // Only accept GET (Google OAuth redirects via GET)
+  if (req.method !== 'GET') {
+    res.status(405).send('Method not allowed');
+    return;
+  }
+
+  const code = req.query.code;
+  const error = req.query.error;
+  const stateRaw = req.query.state;
+
+  // Parse state to get tenant and redirect URLs
+  let state = {};
+  try {
+    state = stateRaw ? JSON.parse(stateRaw) : {};
+  } catch (err) {
+    logger.error(`Failed to parse state: ${err.message}`);
+  }
+
+  const successUrl = state.success_url || 'https://myco.dev/';
+  const errorUrl = state.error_url || 'https://myco.dev/404/';
+  const tenant = state.tenant;
+
+  // Google sent an error (user denied consent, etc.)
+  if (error) {
+    logger.warn(`OAuth error from Google: ${error} (tenant: ${tenant})`);
+    res.redirect(`${errorUrl}?error=${encodeURIComponent(error)}`);
+    return;
+  }
+
+  if (!code) {
+    logger.error('No code or error in OAuth callback');
+    res.redirect(`${errorUrl}?error=missing_code`);
+    return;
+  }
+
+  if (!tenant) {
+    logger.error('No tenant in OAuth state');
+    res.redirect(`${errorUrl}?error=missing_tenant`);
+    return;
+  }
+
+  if (!config.googleClientId || !config.googleClientSecret) {
+    logger.error('GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET not configured');
+    res.redirect(`${errorUrl}?error=server_config`);
+    return;
+  }
+
+  try {
+    // Determine our own callback URL (the redirect_uri must match exactly)
+    const redirectUri = `https://${req.hostname}${req.path}`.replace(/\/+$/, '');
+    logger.info(`OAuth callback for tenant: ${tenant}, redirect_uri: ${redirectUri}`);
+
+    // Step 1: Exchange code for tokens
+    const tokens = await calendar.exchangeCodeForTokens(code, redirectUri, {
+      googleClientId: config.googleClientId,
+      googleClientSecret: config.googleClientSecret,
+    });
+
+    if (!tokens.refresh_token) {
+      logger.error('No refresh_token in Google response — user may need to re-consent');
+      res.redirect(`${errorUrl}?error=no_refresh_token`);
+      return;
+    }
+
+    logger.info(`Got refresh_token for tenant: ${tenant}`);
+
+    // Step 2: Create Recall V2 calendar
+    const recallCalendar = await calendar.createRecallCalendar(tokens.refresh_token, {
+      recallApiKey: config.recallApiKey,
+      recallRegion: config.recallRegion,
+      googleClientId: config.googleClientId,
+      googleClientSecret: config.googleClientSecret,
+    });
+
+    const calendarId = recallCalendar.id;
+    logger.info(`Created Recall V2 calendar: ${calendarId} for tenant: ${tenant}`);
+
+    // Step 3: Save mapping
+    const storage = new Storage();
+    const bucket = storage.bucket(config.gcsBucketName);
+
+    // Try to extract email from ID token if available
+    let email = 'unknown';
+    if (tokens.id_token) {
+      try {
+        const payload = JSON.parse(Buffer.from(tokens.id_token.split('.')[1], 'base64').toString());
+        email = payload.email || 'unknown';
+      } catch (_) { /* ignore */ }
+    }
+
+    await calendar.saveCalendarMapping(bucket, calendarId, tenant, email);
+    logger.info(`Saved calendar mapping: ${calendarId} -> ${tenant} (${email})`);
+
+    // Step 4: Redirect to success
+    res.redirect(successUrl);
+  } catch (err) {
+    logger.error(`Calendar OAuth failed for tenant ${tenant}: ${err.message}`);
+    res.redirect(`${errorUrl}?error=${encodeURIComponent(err.message)}`);
   }
 }
 
@@ -333,8 +493,21 @@ async function processNewRecordings(req, res) {
         break;
       }
 
+      // Resolve tenant from bot metadata
+      const botId = recording.bot?.id;
+      let botDetails = null;
+      let tenant = 'default';
+      if (botId) {
+        try {
+          botDetails = await recallDownloader.fetchBotDetails(config.recallApiKey, baseUrl, botId);
+          tenant = configUtils.resolveTenantFromMetadata(botDetails.metadata);
+        } catch (err) {
+          logger.warn(`Could not resolve tenant for ${recording.id}: ${err.message}`);
+        }
+      }
+
       const timestamp = recording.started_at || recording.created_at;
-      const gcsPath = recallDownloader.buildGcsPath(timestamp, recording.id);
+      const gcsPath = recallDownloader.buildGcsPath(timestamp, recording.id, tenant);
 
       // Check if transcript.txt already exists (= fully processed)
       const [transcriptTxtExists] = await bucket
@@ -376,6 +549,7 @@ async function processNewRecordings(req, res) {
           bucket,
           deleteAfterUpload: false,
           logger,
+          botDetails,
         });
 
         // Format transcript
@@ -430,5 +604,6 @@ function createLogger(prefix) {
 
 module.exports = {
   handleRecallWebhook,
+  handleCalendarOAuth,
   processNewRecordings,
 };

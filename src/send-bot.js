@@ -1,13 +1,14 @@
 const axios = require('axios');
 const { retryWithBackoff, isRetryableError } = require('./utils/retry');
-const { deepMerge, loadBotSetup, validateMeetingUrl } = require('./utils/config');
+const { deepMerge, getTenantConfig, validateMeetingUrl } = require('./utils/config');
 
 /**
  * Send bot to meeting via Recall.ai API
  * @param {Object} options - Send bot options
  * @param {string} options.meetingUrl - Meeting URL (required)
  * @param {string} options.apiKey - Recall.ai API key (required)
- * @param {string} options.botName - Bot name (default: "Meeting Notetaker")
+ * @param {string} options.botName - Bot name override
+ * @param {string} options.tenant - Tenant ID (e.g. 'myco', 'globex')
  * @param {string} options.region - API region (default: "us-west-2")
  * @param {boolean} options.verbose - Enable verbose logging (default: false)
  * @returns {Promise<Object>} Bot creation response
@@ -16,7 +17,8 @@ async function sendBot(options) {
   const {
     meetingUrl,
     apiKey,
-    botName = 'Atlas',
+    botName,
+    tenant = 'myco',
     region = 'us-west-2',
     verbose = false
   } = options;
@@ -34,17 +36,20 @@ async function sendBot(options) {
     throw new Error('API key is required');
   }
 
-  // Load bot setup config (same as Firebase)
-  const botSetupConfig = loadBotSetup();
+  // Load tenant-specific config
+  const tenantConfig = getTenantConfig(tenant);
+  const resolvedBotName = botName || tenantConfig.bot_name;
+  const botSetupConfig = tenantConfig.botSetup;
 
   // Prepare request body by merging bot-setup.json with hardcoded values
   // Hardcoded values take precedence over bot-setup.json values (same as Firebase)
   const hardcodedConfig = {
     meeting_url: meetingUrl,
-    bot_name: botName,
+    bot_name: resolvedBotName,
     recording_config: {
       video_mixed_mp4: {}
-    }
+    },
+    metadata: { tenant: tenantConfig.tenantId }
   };
 
   const requestBody = deepMerge(botSetupConfig, hardcodedConfig);
