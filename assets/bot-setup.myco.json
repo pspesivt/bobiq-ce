@@ -1,4 +1,37 @@
 {
+  "metadata": {
+    "tenant": "myco"
+  },
+  "chat": {
+    "on_bot_join": {
+      "pin": false,
+      "message": "What a nice day!",
+      "send_to": "everyone"
+    }
+  },
+  "recording_config": {
+    "retention": {
+      "type": "forever"
+    },
+    "transcript": {
+      "diarization": {
+        "use_separate_streams_when_available": true
+      },
+      "language_code": "auto",
+      "provider": {
+        "recallai_streaming": {
+          "mode": "prioritize_accuracy"
+        }
+      }
+    },
+    "meeting_metadata": {},
+    "participant_events": {},
+    "realtime_endpoints": [],
+    "start_recording_on": "participant_join",
+    "video_mixed_layout": "speaker_view",
+    "wait_for_recording_permission": true,
+    "video_mixed_participant_video_when_screenshare": "overlap"
+  },
   "automatic_video_output": {
     "in_call_recording": {
       "kind": "jpeg",
