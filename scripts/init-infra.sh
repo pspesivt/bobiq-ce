@@ -105,6 +105,7 @@ REQUIRED_APIS=(
   run.googleapis.com
   artifactregistry.googleapis.com
   calendar-json.googleapis.com
+  speech.googleapis.com
 )
 
 echo "--- Enabling GCP APIs ---"
@@ -193,6 +194,7 @@ if [[ -n "$PROJECT_NUMBER" ]]; then
     roles/secretmanager.secretAccessor
     roles/storage.objectAdmin
     roles/run.invoker
+    roles/speech.client
   )
 
   echo "--- Granting roles to default compute SA ($COMPUTE_SA) ---"

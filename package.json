@@ -10,7 +10,8 @@
     "test": "node src/index.js --help",
     "download": "node src/index.js download",
     "transcribe": "node src/index.js transcribe",
-    "format": "node src/index.js format"
+    "format": "node src/index.js format",
+    "mcp": "node src/mcp/server.mjs"
   },
   "keywords": [
     "recall",
@@ -22,11 +23,14 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@google-cloud/speech": "^6.0.0",
     "@google-cloud/storage": "^7.0.0",
     "@google/generative-ai": "^0.21.0",
+    "@modelcontextprotocol/sdk": "^1.12.0",
     "axios": "^1.6.0",
     "commander": "^11.1.0",
-    "dotenv": "^17.2.3"
+    "dotenv": "^17.2.3",
+    "zod": "^3.24.0"
   },
   "engines": {
     "node": ">=18.0.0"

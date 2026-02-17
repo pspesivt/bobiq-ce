@@ -163,6 +163,43 @@ The bot includes:
 - **Transcription**: Uses meeting's built-in captions
 - **Bot Image**: Custom image from `assets/send-bot-json.json`
 
+## MCP Server
+
+Remote MCP server for accessing recordings from Claude Desktop, Claude Code, or Cursor.
+
+**Local dev (stdio):**
+```bash
+npm run mcp
+# Or via Claude Code — already configured in .mcp.json
+```
+
+Tools: `list_recordings`, `get_transcript`, `get_metadata`, `get_download_url`, `create_upload_url`, `process_upload`
+
+In stdio mode, pass `tenant` as a tool parameter. In HTTP mode (Cloud Run), tenant is derived from the API key.
+
+**Deploy to Cloud Run:**
+```bash
+bash scripts/deploy-mcp.sh
+```
+
+**Generate tenant API key:**
+```bash
+bash scripts/generate-mcp-key.sh myco "Alex"
+```
+
+**Tenant connects with:**
+```json
+{
+  "mcpServers": {
+    "schrodinger": {
+      "type": "streamable-http",
+      "url": "https://schrodinger-mcp-xxxxx.run.app/mcp",
+      "headers": { "Authorization": "Bearer sk_myco_..." }
+    }
+  }
+}
+```
+
 ## Development
 
 ### Project Structure
@@ -173,6 +210,9 @@ shrod/
 │   ├── index.js           # CLI entry point
 │   ├── send-bot.js        # Core API logic
 │   ├── commands/           # download, transcribe, format commands
+│   ├── mcp/
+│   │   ├── server.mjs     # MCP server (6 tools, dual stdio/http transport)
+│   │   └── stt.mjs        # Google STT v2 BatchRecognize + format converter
 │   ├── transcript/         # recall-downloader, transcriber, formatter
 │   └── utils/
 │       ├── config.js      # Configuration + tenant helpers
@@ -186,6 +226,7 @@ shrod/
 ├── functions/
 │   └── index.js           # Cloud Functions (webhook + scheduler)
 ├── scripts/               # Deploy, infra, migration scripts
+├── Dockerfile.mcp         # Cloud Run container for MCP server
 ├── docs/                  # Setup guides, multi-tenancy docs
 ├── package.json
 └── README.md
