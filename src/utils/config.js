@@ -183,6 +183,19 @@ function getGeminiModelName() {
   return process.env.GEMINI_MODEL_NAME || 'gemini-2.5-flash-lite';
 }
 
+/**
+ * Get auto-notes protocol list for a tenant.
+ * Distilled is always first (hardcoded). Extra protocols come from tenants.json auto_notes.
+ * @param {string} tenantId - Tenant ID
+ * @returns {string[]} Protocol names, distilled always first
+ */
+function getAutoNotes(tenantId) {
+  const tenants = loadTenants();
+  const config = tenants[tenantId] || {};
+  const extra = config.auto_notes || [];
+  return ['distilled', ...extra.filter(p => p !== 'distilled')];
+}
+
 module.exports = {
   deepMerge,
   loadBotSetup,
@@ -196,5 +209,6 @@ module.exports = {
   getGcsBucket,
   getGcpProject,
   getGeminiApiKey,
-  getGeminiModelName
+  getGeminiModelName,
+  getAutoNotes,
 };
