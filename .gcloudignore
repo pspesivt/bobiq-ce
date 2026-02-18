@@ -12,3 +12,4 @@ docs/
 
 *.html
 *.md
+!assets/protocols/*.md
