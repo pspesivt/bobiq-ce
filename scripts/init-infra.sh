@@ -10,9 +10,10 @@
 #   2. Ensure running as human user (not SA from previous run)
 #   3. Set project, enable required GCP APIs
 #   4. Grant SA required IAM roles
-#   5. Activate SA (if credentials file exists)
-#   6. Create bucket + lifecycle
-#   7. Print summary
+#   5. Grant default compute SA, GCS agent, Eventarc agent roles
+#   6. Activate SA (if credentials file exists)
+#   7. Create bucket + lifecycle
+#   8. Print summary
 #
 # Requires: gcloud CLI authenticated as a user with Owner/Editor access
 # Reads: .env from project root
@@ -106,6 +107,7 @@ REQUIRED_APIS=(
   artifactregistry.googleapis.com
   calendar-json.googleapis.com
   speech.googleapis.com
+  eventarc.googleapis.com
 )
 
 echo "--- Enabling GCP APIs ---"
@@ -189,12 +191,14 @@ if [[ -n "$PROJECT_NUMBER" ]]; then
   # - secretmanager.secretAccessor: Cloud Run reads secrets at runtime
   # - storage.objectAdmin: functions read/write/list GCS objects
   # - run.invoker: Cloud Scheduler invokes processNewRecordings via OIDC
+  # - eventarc.eventReceiver: Cloud Run receives Eventarc GCS trigger events
   COMPUTE_SA_ROLES=(
     roles/cloudbuild.builds.builder
     roles/secretmanager.secretAccessor
     roles/storage.objectAdmin
     roles/run.invoker
     roles/speech.client
+    roles/eventarc.eventReceiver
   )
 
   echo "--- Granting roles to default compute SA ($COMPUTE_SA) ---"
@@ -213,6 +217,52 @@ if [[ -n "$PROJECT_NUMBER" ]]; then
       echo -e " ${GREEN}✓${NC}"
     fi
   done
+  echo ""
+fi
+
+# ──────────────────────────────────────────────
+# Step 5b: Grant GCS service agent Pub/Sub publisher for Eventarc GCS triggers
+# ──────────────────────────────────────────────
+echo "--- Granting GCS service agent Pub/Sub publisher (Eventarc) ---"
+GCS_SA=$(gcloud storage service-agent --project="$GCP_PROJECT" 2>/dev/null || true)
+if [[ -n "$GCS_SA" ]]; then
+  if gcloud projects get-iam-policy "$GCP_PROJECT" \
+      --flatten="bindings[].members" \
+      --filter="bindings.role:roles/pubsub.publisher AND bindings.members:serviceAccount:$GCS_SA" \
+      --format="value(bindings.role)" 2>/dev/null | grep -q "roles/pubsub.publisher"; then
+    echo -e "  ${GREEN}✓${NC} roles/pubsub.publisher for $GCS_SA (already granted)"
+  else
+    echo -n "  Granting roles/pubsub.publisher to $GCS_SA..."
+    gcloud projects add-iam-policy-binding "$GCP_PROJECT" \
+      --member="serviceAccount:$GCS_SA" \
+      --role="roles/pubsub.publisher" --quiet >/dev/null
+    echo -e " ${GREEN}✓${NC}"
+  fi
+else
+  echo -e "  ${YELLOW}Warning: Could not determine GCS service agent${NC}"
+fi
+echo ""
+
+# ──────────────────────────────────────────────
+# Step 5c: Grant Eventarc Service Agent its required role
+# ──────────────────────────────────────────────
+# The Eventarc Service Agent is auto-created when the Eventarc API is enabled,
+# but it needs roles/eventarc.serviceAgent to configure GCS triggers.
+if [[ -n "$PROJECT_NUMBER" ]]; then
+  echo "--- Granting Eventarc Service Agent role ---"
+  EVENTARC_SA="service-${PROJECT_NUMBER}@gcp-sa-eventarc.iam.gserviceaccount.com"
+  if gcloud projects get-iam-policy "$GCP_PROJECT" \
+      --flatten="bindings[].members" \
+      --filter="bindings.role:roles/eventarc.serviceAgent AND bindings.members:serviceAccount:$EVENTARC_SA" \
+      --format="value(bindings.role)" 2>/dev/null | grep -q "roles/eventarc.serviceAgent"; then
+    echo -e "  ${GREEN}✓${NC} roles/eventarc.serviceAgent for $EVENTARC_SA (already granted)"
+  else
+    echo -n "  Granting roles/eventarc.serviceAgent to $EVENTARC_SA..."
+    gcloud projects add-iam-policy-binding "$GCP_PROJECT" \
+      --member="serviceAccount:$EVENTARC_SA" \
+      --role="roles/eventarc.serviceAgent" --quiet >/dev/null
+    echo -e " ${GREEN}✓${NC}"
+  fi
   echo ""
 fi
 

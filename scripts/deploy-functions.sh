@@ -77,6 +77,24 @@ gcloud functions deploy processNewRecordings \
 echo ""
 echo "Scheduled processor deployed."
 
+# Deploy GCS-triggered notes generator
+gcloud functions deploy generateNotesOnTranscript \
+  --project="$PROJECT" \
+  --gen2 \
+  --source="$PROJECT_ROOT" \
+  --entry-point=generateNotesOnTranscript \
+  --runtime=nodejs22 \
+  --trigger-event-filters="type=google.cloud.storage.object.v1.finalized" \
+  --trigger-event-filters="bucket=$BUCKET" \
+  --memory=1GiB \
+  --timeout=540s \
+  --region="$REGION" \
+  --set-env-vars="GCS_BUCKET_NAME=$BUCKET" \
+  --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest"
+
+echo ""
+echo "Notes generator deployed (GCS trigger)."
+
 # Get the scheduled processor URL for Cloud Scheduler
 FUNCTION_URL=$(gcloud functions describe processNewRecordings \
   --project="$PROJECT" \
