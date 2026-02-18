@@ -4,9 +4,9 @@
  * Converts transcript JSON to readable text files.
  */
 
-const { formatAllTranscripts, formatSingleTranscript } = require('../transcript/transcript-formatter');
+const { formatAllTranscripts, formatSingleTranscript, backfillTranscripts } = require('../transcript/transcript-formatter');
 const { createStorageClient, getBucket } = require('../utils/gcs');
-const { getGcsBucket, getGeminiApiKey, getGeminiModelName } = require('../utils/config');
+const { getGcsBucket, getGeminiApiKey, getGeminiModelName, loadTenants } = require('../utils/config');
 
 /**
  * Execute format command
@@ -16,6 +16,7 @@ async function execute(options) {
   const {
     dryRun,
     force,
+    backfill,
     bucket: bucketOverride,
     path: pathFilter,
     model: modelOverride,
@@ -54,7 +55,45 @@ async function execute(options) {
 
     let result;
 
-    if (pathFilter && !pathFilter.startsWith('recordings/')) {
+    if (backfill) {
+      // Backfill mode: scan all tenants, patch flags, reformat defaults
+      const tenants = loadTenants();
+      const tenantIds = Object.keys(tenants);
+      const tenantPrefixes = tenantIds.map(t => `${t}/recordings/`);
+
+      logger.info(`Backfill mode: scanning ${tenantIds.length} tenants (${tenantIds.join(', ')})`);
+      if (dryRun) logger.info('[DRY RUN] No changes will be written');
+      logger.info('');
+
+      result = await backfillTranscripts({
+        bucket,
+        tenantPrefixes,
+        geminiApiKey,
+        geminiModelName,
+        dryRun,
+        logger
+      });
+
+      if (json) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.log('');
+        console.log('='.repeat(50));
+        console.log('BACKFILL SUMMARY');
+        console.log('='.repeat(50));
+        console.log(`Patched (flag added):  ${result.patched}`);
+        console.log(`Patched (slug added):  ${result.slugPatched}`);
+        console.log(`Reformatted (Gemini): ${result.reformatted}`);
+        console.log(`Skipped (already ok): ${result.skipped}`);
+        if (result.failed.length > 0) {
+          console.log(`Failed: ${result.failed.length}`);
+          result.failed.forEach(f => console.log(`  - ${f}`));
+        }
+      }
+
+      process.exit(result.failed.length > 0 ? 1 : 0);
+
+    } else if (pathFilter && !pathFilter.startsWith('recordings/')) {
       // Single folder processing
       result = await formatSingleTranscript({
         gcsPath: pathFilter,
