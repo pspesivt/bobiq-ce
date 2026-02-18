@@ -74,10 +74,12 @@ echo "Resolving Cloud Function URLs in ${REGION}..."
 WEBHOOK_URL=$(resolve_url handleRecallWebhook)
 OAUTH_URL=$(resolve_url handleCalendarOAuth)
 PROCESSOR_URL=$(resolve_url processNewRecordings)
+NOTES_TRIGGER_URL=$(resolve_url generateNotesOnTranscript)
 
-echo "  handleRecallWebhook:  ${WEBHOOK_URL:-NOT FOUND}"
-echo "  handleCalendarOAuth:  ${OAUTH_URL:-NOT FOUND}"
-echo "  processNewRecordings: ${PROCESSOR_URL:-NOT FOUND}"
+echo "  handleRecallWebhook:          ${WEBHOOK_URL:-NOT FOUND}"
+echo "  handleCalendarOAuth:          ${OAUTH_URL:-NOT FOUND}"
+echo "  processNewRecordings:         ${PROCESSOR_URL:-NOT FOUND}"
+echo "  generateNotesOnTranscript:    ${NOTES_TRIGGER_URL:-NOT FOUND}"
 echo ""
 
 # ── 1. Configuration ─────────────────────────────────────
@@ -86,6 +88,7 @@ echo "--- Configuration ---"
 WEBHOOK_JSON=$(describe_json handleRecallWebhook)
 OAUTH_JSON=$(describe_json handleCalendarOAuth)
 PROCESSOR_JSON=$(describe_json processNewRecordings)
+NOTES_TRIGGER_JSON=$(describe_json generateNotesOnTranscript)
 
 # Helper: extract field from JSON using python3
 py_json() {
@@ -103,6 +106,9 @@ check "handleRecallWebhook runtime=nodejs22" "$( [[ "$WEBHOOK_RUNTIME" == "nodej
 check "handleCalendarOAuth runtime=nodejs22" "$( [[ "$OAUTH_RUNTIME" == "nodejs22" ]] && echo true || echo false )"
 check "processNewRecordings runtime=nodejs22" "$( [[ "$PROCESSOR_RUNTIME" == "nodejs22" ]] && echo true || echo false )"
 
+NOTES_TRIGGER_RUNTIME=$(py_json "$NOTES_TRIGGER_JSON" "print(d.get('buildConfig',{}).get('runtime',''))")
+check "generateNotesOnTranscript runtime=nodejs22" "$( [[ "$NOTES_TRIGGER_RUNTIME" == "nodejs22" ]] && echo true || echo false )"
+
 # Memory checks
 WEBHOOK_MEM=$(py_json "$WEBHOOK_JSON" "print(d.get('serviceConfig',{}).get('availableMemory',''))")
 OAUTH_MEM=$(py_json "$OAUTH_JSON" "print(d.get('serviceConfig',{}).get('availableMemory',''))")
@@ -111,6 +117,9 @@ PROCESSOR_MEM=$(py_json "$PROCESSOR_JSON" "print(d.get('serviceConfig',{}).get('
 check "handleRecallWebhook memory=1Gi" "$( [[ "$WEBHOOK_MEM" == "1Gi" ]] && echo true || echo false )"
 check "handleCalendarOAuth memory=256Mi" "$( [[ "$OAUTH_MEM" == "256Mi" ]] && echo true || echo false )"
 check "processNewRecordings memory=1Gi" "$( [[ "$PROCESSOR_MEM" == "1Gi" ]] && echo true || echo false )"
+
+NOTES_TRIGGER_MEM=$(py_json "$NOTES_TRIGGER_JSON" "print(d.get('serviceConfig',{}).get('availableMemory',''))")
+check "generateNotesOnTranscript memory=1Gi" "$( [[ "$NOTES_TRIGGER_MEM" == "1Gi" ]] && echo true || echo false )"
 
 # Secrets checks - extract secret names from secretEnvironmentVariables
 extract_secrets() {
@@ -142,6 +151,12 @@ check "handleCalendarOAuth has required secrets" "$(
 check "processNewRecordings has required secrets" "$(
   contains "$PROCESSOR_SECRETS" "GEMINI_API_KEY" &&
   contains "$PROCESSOR_SECRETS" "RECALL_API_KEY" &&
+  echo true || echo false
+)"
+
+NOTES_TRIGGER_SECRETS=$(extract_secrets "$NOTES_TRIGGER_JSON")
+check "generateNotesOnTranscript has required secrets" "$(
+  contains "$NOTES_TRIGGER_SECRETS" "GEMINI_API_KEY" &&
   echo true || echo false
 )"
 
@@ -254,7 +269,45 @@ if [[ -n "$PROCESSOR_URL" ]]; then
   fi
 fi
 
-# ── 5. Cloud Scheduler ───────────────────────────────────
+# ── 5. generateNotesOnTranscript ────────────────────────
+echo ""
+echo "--- generateNotesOnTranscript ---"
+
+check "Is deployed" "$( [[ -n "$NOTES_TRIGGER_URL" ]] && echo true || echo false )"
+
+# Check for Eventarc GCS trigger
+EVENTARC_TRIGGERS=$(gcloud eventarc triggers list \
+  --project="$PROJECT" \
+  --location="$REGION" \
+  --format=json 2>/dev/null || echo "[]")
+
+HAS_GCS_TRIGGER=$(py_json "$EVENTARC_TRIGGERS" "
+triggers = json.loads(sys.stdin.read()) if isinstance(d, str) else d
+found = any(
+  'google.cloud.storage.object.v1.finalized' in str(t.get('eventFilters', []))
+  and 'generateNotesOnTranscript' in t.get('destination', {}).get('cloudFunction', t.get('name', ''))
+  for t in (triggers if isinstance(triggers, list) else [])
+)
+print('true' if found else 'false')
+" 2>/dev/null || echo "false")
+
+# Simpler fallback: just check if any trigger mentions our function
+if [[ "$HAS_GCS_TRIGGER" != "true" ]]; then
+  HAS_GCS_TRIGGER=$(echo "$EVENTARC_TRIGGERS" | python3 -c "
+import sys, json
+triggers = json.load(sys.stdin)
+found = any(
+  any('google.cloud.storage.object.v1.finalized' in str(ef.get('value','')) for ef in t.get('eventFilters',[]))
+  for t in triggers
+  if 'generatenotesontranscript' in t.get('name','').lower() or 'generateNotesOnTranscript' in str(t.get('destination',{}))
+)
+print('true' if found else 'false')
+" 2>/dev/null || echo "false")
+fi
+
+check "Has Eventarc trigger for object.finalized" "$HAS_GCS_TRIGGER"
+
+# ── 6. Cloud Scheduler ───────────────────────────────────
 echo ""
 echo "--- Cloud Scheduler ---"
 

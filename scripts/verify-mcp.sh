@@ -52,6 +52,37 @@ contains() {
   [[ "$haystack" == *"$needle"* ]]
 }
 
+# Helper: send MCP JSON-RPC request, return body
+mcp_post() {
+  local session="$1"
+  local data="$2"
+  local headers=(-X POST "${URL}/mcp" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "Authorization: Bearer ${API_KEY}")
+  if [[ -n "$session" ]]; then
+    headers+=(-H "Mcp-Session-Id: ${session}")
+  fi
+  curl -s "${headers[@]}" -d "$data" 2>/dev/null || true
+}
+
+# Helper: send MCP initialize, set SESSION_ID and INIT_BODY
+mcp_initialize() {
+  local client_name="${1:-verify-mcp}"
+  local tmpheaders
+  tmpheaders=$(mktemp)
+  INIT_BODY=$(curl -s -D "$tmpheaders" \
+    -X POST "${URL}/mcp" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -H "Authorization: Bearer ${API_KEY}" \
+    -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-03-26\",\"capabilities\":{},\"clientInfo\":{\"name\":\"${client_name}\",\"version\":\"1.0.0\"}}}" 2>/dev/null || true)
+  INIT_HEADERS=$(cat "$tmpheaders" 2>/dev/null || true)
+  rm -f "$tmpheaders"
+  INIT_STATUS=$(echo "$INIT_HEADERS" | head -1 | tr -d '\r')
+  SESSION_ID=$(echo "$INIT_HEADERS" | tr -d '\r' | grep -i '^mcp-session-id:' | head -1 | sed 's/^[^:]*: *//')
+}
+
 # Resolve service URL
 echo "Resolving service URL for ${SERVICE} in ${REGION}..."
 URL=$(gcloud run services describe "$SERVICE" \
@@ -67,21 +98,27 @@ fi
 echo "Service URL: ${URL}"
 echo ""
 
-# ── Test 1: Health endpoint ──────────────────────────────
+# ── 1. Health endpoint ──────────────────────────────────
 echo "--- Health ---"
 HEALTH_CODE=$(http_code "${URL}/health")
 HEALTH_BODY=$(http_body "${URL}/health")
 
 check "/health returns 200" "$( [[ "$HEALTH_CODE" == "200" ]] && echo true || echo false )"
 check "/health body has status=ok" "$( contains "$HEALTH_BODY" '"ok"' && echo true || echo false )"
+check "/health body has mode=http" "$( contains "$HEALTH_BODY" '"http"' && echo true || echo false )"
+check "/health body has sessions count" "$( contains "$HEALTH_BODY" '"sessions"' && echo true || echo false )"
 
-# ── Test 2: 404 for unknown paths ────────────────────────
+# ── 2. Routing ──────────────────────────────────────────
 echo ""
 echo "--- Routing ---"
 NOT_FOUND_CODE=$(http_code "${URL}/nonexistent")
 check "Unknown path returns 404" "$( [[ "$NOT_FOUND_CODE" == "404" ]] && echo true || echo false )"
 
-# ── Test 3: Reject unauthenticated MCP requests ─────────
+# /health with POST should still work (it's a GET handler, but Node http server handles all methods)
+HEALTH_POST_CODE=$(http_code -X POST "${URL}/health")
+check "POST /health returns 200" "$( [[ "$HEALTH_POST_CODE" == "200" ]] && echo true || echo false )"
+
+# ── 3. Auth (unauthenticated) ───────────────────────────
 echo ""
 echo "--- Auth ---"
 NO_AUTH_CODE=$(http_code -X POST "${URL}/mcp" \
@@ -95,120 +132,256 @@ BAD_KEY_CODE=$(http_code -X POST "${URL}/mcp" \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}')
 check "POST /mcp with bad key returns 401" "$( [[ "$BAD_KEY_CODE" == "401" ]] && echo true || echo false )"
 
-# ── Test 4: Authenticated MCP handshake ──────────────────
+# Auth also required for GET, DELETE
+GET_NO_AUTH=$(http_code "${URL}/mcp" -H "Accept: text/event-stream")
+check "GET /mcp without key returns 401" "$( [[ "$GET_NO_AUTH" == "401" ]] && echo true || echo false )"
+
+DELETE_NO_AUTH=$(http_code -X DELETE "${URL}/mcp")
+check "DELETE /mcp without key returns 401" "$( [[ "$DELETE_NO_AUTH" == "401" ]] && echo true || echo false )"
+
+# ── 4. HTTP method enforcement ──────────────────────────
+echo ""
+echo "--- HTTP Methods ---"
+PUT_CODE=$(http_code -X PUT "${URL}/mcp" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${API_KEY:-sk_fake}" \
+  -d '{}')
+check "PUT /mcp returns 405" "$( [[ "$PUT_CODE" == "405" ]] && echo true || echo false )"
+
+PATCH_CODE=$(http_code -X PATCH "${URL}/mcp" \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer ${API_KEY:-sk_fake}" \
+  -d '{}')
+check "PATCH /mcp returns 405" "$( [[ "$PATCH_CODE" == "405" ]] && echo true || echo false )"
+
+# ── 5. Malformed JSON handling ──────────────────────────
+if [[ -n "$API_KEY" ]]; then
+  echo ""
+  echo "--- Error Handling ---"
+
+  # Malformed JSON -> 400 with parse error
+  MALFORMED_BODY=$(http_body -X POST "${URL}/mcp" \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer ${API_KEY}" \
+    -d '{not valid json}')
+  MALFORMED_CODE=$(http_code -X POST "${URL}/mcp" \
+    -H "Content-Type: application/json" \
+    -H "Authorization: Bearer ${API_KEY}" \
+    -d '{not valid json}')
+  check "Malformed JSON returns 400" "$( [[ "$MALFORMED_CODE" == "400" ]] && echo true || echo false )"
+  check "Malformed JSON body has parse error" "$( contains "$MALFORMED_BODY" "Parse error" && echo true || echo false )"
+
+  # GET /mcp without session -> 400
+  GET_NO_SESSION=$(http_code "${URL}/mcp" \
+    -H "Accept: text/event-stream" \
+    -H "Authorization: Bearer ${API_KEY}")
+  check "GET /mcp without session returns 400" "$( [[ "$GET_NO_SESSION" == "400" ]] && echo true || echo false )"
+
+  # DELETE /mcp without session -> 400
+  DELETE_NO_SESSION=$(http_code -X DELETE "${URL}/mcp" \
+    -H "Authorization: Bearer ${API_KEY}")
+  check "DELETE /mcp without session returns 400" "$( [[ "$DELETE_NO_SESSION" == "400" ]] && echo true || echo false )"
+
+  # GET /mcp with fake session -> 400
+  GET_FAKE_SESSION=$(http_code "${URL}/mcp" \
+    -H "Accept: text/event-stream" \
+    -H "Authorization: Bearer ${API_KEY}" \
+    -H "Mcp-Session-Id: fake-session-id-that-does-not-exist")
+  check "GET /mcp with unknown session returns 400" "$( [[ "$GET_FAKE_SESSION" == "400" ]] && echo true || echo false )"
+
+  # DELETE /mcp with fake session -> 400
+  DELETE_FAKE_SESSION=$(http_code -X DELETE "${URL}/mcp" \
+    -H "Authorization: Bearer ${API_KEY}" \
+    -H "Mcp-Session-Id: fake-session-id-that-does-not-exist")
+  check "DELETE /mcp with unknown session returns 400" "$( [[ "$DELETE_FAKE_SESSION" == "400" ]] && echo true || echo false )"
+fi
+
+# ── 6. Authenticated MCP handshake ─────────────────────
 if [[ -n "$API_KEY" ]]; then
   echo ""
   echo "--- MCP Handshake ---"
 
-  # Capture headers + body together
-  TMPHEADERS=$(mktemp)
-  INIT_BODY=$(curl -s -D "$TMPHEADERS" \
-    -X POST "${URL}/mcp" \
-    -H "Content-Type: application/json" \
-    -H "Accept: application/json, text/event-stream" \
-    -H "Authorization: Bearer ${API_KEY}" \
-    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"verify-mcp","version":"1.0.0"}}}' 2>/dev/null || true)
-  INIT_HEADERS=$(cat "$TMPHEADERS" 2>/dev/null || true)
-  rm -f "$TMPHEADERS"
+  mcp_initialize "verify-mcp-main"
 
-  # Check HTTP status from first header line
-  INIT_STATUS=$(echo "$INIT_HEADERS" | head -1 | tr -d '\r')
   check "MCP initialize returns 200" "$( contains "$INIT_STATUS" "200" && echo true || echo false )"
-
-  # Check for session ID header
-  SESSION_ID=$(echo "$INIT_HEADERS" | tr -d '\r' | grep -i '^mcp-session-id:' | head -1 | sed 's/^[^:]*: *//')
   check "Response includes mcp-session-id header" "$( [[ -n "$SESSION_ID" ]] && echo true || echo false )"
-
-  # Check response contains server info
   check "Response contains server name" "$( contains "$INIT_BODY" "schrodinger" && echo true || echo false )"
+  check "Response contains protocolVersion" "$( contains "$INIT_BODY" "protocolVersion" && echo true || echo false )"
+  check "Response contains capabilities" "$( contains "$INIT_BODY" "capabilities" && echo true || echo false )"
 
-  if [[ -n "$SESSION_ID" ]]; then
+  MAIN_SESSION="$SESSION_ID"
+
+  if [[ -n "$MAIN_SESSION" ]]; then
+    # ── 7. Tool Listing ───────────────────────────────────
     echo ""
     echo "--- Tool Listing ---"
 
-    TOOLS_BODY=$(curl -s \
-      -X POST "${URL}/mcp" \
-      -H "Content-Type: application/json" \
-      -H "Accept: application/json, text/event-stream" \
-      -H "Authorization: Bearer ${API_KEY}" \
-      -H "Mcp-Session-Id: ${SESSION_ID}" \
-      -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' 2>/dev/null || true)
+    TOOLS_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')
 
     check "tools/list returns response" "$( [[ -n "$TOOLS_BODY" ]] && echo true || echo false )"
+
+    # All 10 tools must be present
     check "Has list_recordings tool" "$( contains "$TOOLS_BODY" "list_recordings" && echo true || echo false )"
     check "Has get_transcript tool" "$( contains "$TOOLS_BODY" "get_transcript" && echo true || echo false )"
     check "Has get_metadata tool" "$( contains "$TOOLS_BODY" "get_metadata" && echo true || echo false )"
     check "Has get_download_url tool" "$( contains "$TOOLS_BODY" "get_download_url" && echo true || echo false )"
     check "Has create_upload_url tool" "$( contains "$TOOLS_BODY" "create_upload_url" && echo true || echo false )"
     check "Has process_upload tool" "$( contains "$TOOLS_BODY" "process_upload" && echo true || echo false )"
+    check "Has generate_notes tool" "$( contains "$TOOLS_BODY" "generate_notes" && echo true || echo false )"
+    check "Has list_knowledge_base tool" "$( contains "$TOOLS_BODY" "list_knowledge_base" && echo true || echo false )"
+    check "Has add_knowledge_base_doc tool" "$( contains "$TOOLS_BODY" "add_knowledge_base_doc" && echo true || echo false )"
+    check "Has remove_knowledge_base_doc tool" "$( contains "$TOOLS_BODY" "remove_knowledge_base_doc" && echo true || echo false )"
 
+    # Count tools (each tool has a "name" field in the tools array)
+    TOOL_COUNT=$(echo "$TOOLS_BODY" | python3 -c "
+import sys, json
+try:
+    data = json.load(sys.stdin)
+    tools = data.get('result', {}).get('tools', [])
+    print(len(tools))
+except:
+    print(0)
+" 2>/dev/null || echo "0")
+    check "Total tool count is 10" "$( [[ "$TOOL_COUNT" == "10" ]] && echo true || echo false )"
+
+    # ── 8. Live Tool Calls ────────────────────────────────
     echo ""
-    echo "--- Live Tool Call ---"
+    echo "--- Live Tool Calls ---"
 
-    LIST_BODY=$(curl -s \
-      -X POST "${URL}/mcp" \
-      -H "Content-Type: application/json" \
-      -H "Accept: application/json, text/event-stream" \
-      -H "Authorization: Bearer ${API_KEY}" \
-      -H "Mcp-Session-Id: ${SESSION_ID}" \
-      -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_recordings","arguments":{"limit":5}}}' 2>/dev/null || true)
-
+    # list_recordings
+    LIST_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_recordings","arguments":{"limit":5}}}')
     check "list_recordings executes" "$( [[ -n "$LIST_BODY" ]] && echo true || echo false )"
     check "list_recordings returns content" "$( contains "$LIST_BODY" "content" && echo true || echo false )"
 
-    # Clean up session 1
-    curl -s -X DELETE "${URL}/mcp" \
-      -H "Authorization: Bearer ${API_KEY}" \
-      -H "Mcp-Session-Id: ${SESSION_ID}" >/dev/null 2>&1 || true
+    # list_knowledge_base (read-only, safe to call)
+    KB_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_knowledge_base","arguments":{}}}')
+    check "list_knowledge_base executes" "$( [[ -n "$KB_BODY" ]] && echo true || echo false )"
+    check "list_knowledge_base returns content" "$( contains "$KB_BODY" "content" && echo true || echo false )"
 
-    # ── Test: Second session on same instance (was the bug) ──
+    # list_recordings with date filter
+    LIST_DATE_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_recordings","arguments":{"date":"2026","limit":3}}}')
+    check "list_recordings with date filter returns content" "$( contains "$LIST_DATE_BODY" "content" && echo true || echo false )"
+
+    # ── 9. Tool Call Error Handling ───────────────────────
     echo ""
-    echo "--- Multi-Session (regression test) ---"
+    echo "--- Tool Error Handling ---"
 
-    TMPHEADERS2=$(mktemp)
-    INIT2_BODY=$(curl -s -D "$TMPHEADERS2" \
-      -X POST "${URL}/mcp" \
+    # Invalid recording path format
+    BAD_PATH_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_transcript","arguments":{"recording_path":"not-a-valid-path"}}}')
+    check "get_transcript with bad path returns error" "$( contains "$BAD_PATH_BODY" "error" || contains "$BAD_PATH_BODY" "Invalid" && echo true || echo false )"
+
+    # Non-existent recording (valid format, no data)
+    MISSING_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_transcript","arguments":{"recording_path":"1999/01/01/000000-nonexistent"}}}')
+    check "get_transcript for missing recording returns graceful response" "$( contains "$MISSING_BODY" "content" && echo true || echo false )"
+
+    # Unknown tool name
+    UNKNOWN_TOOL_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"nonexistent_tool","arguments":{}}}')
+    check "Unknown tool name returns error" "$( contains "$UNKNOWN_TOOL_BODY" "error" && echo true || echo false )"
+
+    # Unsupported file type in get_download_url
+    BAD_FILE_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_download_url","arguments":{"recording_path":"1999/01/01/000000-nonexistent","filename":"video.mp4"}}}')
+    check "get_download_url for missing file returns graceful response" "$( contains "$BAD_FILE_BODY" "content" && echo true || echo false )"
+
+    # generate_notes with non-existent recording (should return error about missing transcript)
+    NOTES_MISSING_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"generate_notes","arguments":{"recording_path":"1999/01/01/000000-nonexistent","protocol":"distilled"}}}')
+    check "generate_notes for missing recording returns transcript error" "$(
+      contains "$NOTES_MISSING_BODY" "transcript" || contains "$NOTES_MISSING_BODY" "error" && echo true || echo false
+    )"
+
+    # ── 10. Session Cleanup ───────────────────────────────
+    echo ""
+    echo "--- Session Cleanup ---"
+
+    # DELETE the main session
+    DELETE_CODE=$(http_code -X DELETE "${URL}/mcp" \
+      -H "Authorization: Bearer ${API_KEY}" \
+      -H "Mcp-Session-Id: ${MAIN_SESSION}")
+    check "DELETE session returns 200" "$( [[ "$DELETE_CODE" == "200" ]] && echo true || echo false )"
+
+    # Attempt to use deleted session -> should fail
+    DEAD_SESSION_CODE=$(http_code -X POST "${URL}/mcp" \
       -H "Content-Type: application/json" \
       -H "Accept: application/json, text/event-stream" \
       -H "Authorization: Bearer ${API_KEY}" \
-      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"verify-mcp-s2","version":"1.0.0"}}}' 2>/dev/null || true)
-    INIT2_HEADERS=$(cat "$TMPHEADERS2" 2>/dev/null || true)
-    rm -f "$TMPHEADERS2"
+      -H "Mcp-Session-Id: ${MAIN_SESSION}" \
+      -d '{"jsonrpc":"2.0","id":99,"method":"tools/list","params":{}}')
+    # After delete, using old session ID should create a new session (initialize required)
+    # or return an error — either way it shouldn't return 200 with tools
+    DEAD_SESSION_BODY=$(http_body -X POST "${URL}/mcp" \
+      -H "Content-Type: application/json" \
+      -H "Accept: application/json, text/event-stream" \
+      -H "Authorization: Bearer ${API_KEY}" \
+      -H "Mcp-Session-Id: ${MAIN_SESSION}" \
+      -d '{"jsonrpc":"2.0","id":99,"method":"tools/list","params":{}}')
+    # Deleted session should NOT return a valid tools list
+    check "Deleted session cannot list tools" "$(
+      ! contains "$DEAD_SESSION_BODY" "list_recordings" && echo true || echo false
+    )"
 
-    INIT2_STATUS=$(echo "$INIT2_HEADERS" | head -1 | tr -d '\r')
-    SESSION2_ID=$(echo "$INIT2_HEADERS" | tr -d '\r' | grep -i '^mcp-session-id:' | head -1 | sed 's/^[^:]*: *//')
+    # ── 11. Multi-Session (regression test) ───────────────
+    echo ""
+    echo "--- Multi-Session (regression test) ---"
 
-    check "2nd session initialize returns 200" "$( contains "$INIT2_STATUS" "200" && echo true || echo false )"
-    check "2nd session gets unique session ID" "$( [[ -n "$SESSION2_ID" ]] && [[ "$SESSION2_ID" != "$SESSION_ID" ]] && echo true || echo false )"
+    # Session A
+    mcp_initialize "verify-mcp-A"
+    SESSION_A="$SESSION_ID"
+    check "Session A initialize returns 200" "$( contains "$INIT_STATUS" "200" && echo true || echo false )"
+    check "Session A gets session ID" "$( [[ -n "$SESSION_A" ]] && echo true || echo false )"
 
-    # Verify 2nd session can list tools
-    if [[ -n "$SESSION2_ID" ]]; then
-      TOOLS2_BODY=$(curl -s \
-        -X POST "${URL}/mcp" \
-        -H "Content-Type: application/json" \
-        -H "Accept: application/json, text/event-stream" \
-        -H "Authorization: Bearer ${API_KEY}" \
-        -H "Mcp-Session-Id: ${SESSION2_ID}" \
-        -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' 2>/dev/null || true)
+    # Session B
+    mcp_initialize "verify-mcp-B"
+    SESSION_B="$SESSION_ID"
+    check "Session B initialize returns 200" "$( contains "$INIT_STATUS" "200" && echo true || echo false )"
+    check "Session B gets unique session ID" "$( [[ -n "$SESSION_B" ]] && [[ "$SESSION_B" != "$SESSION_A" ]] && echo true || echo false )"
 
-      check "2nd session tools/list works" "$( contains "$TOOLS2_BODY" "list_recordings" && echo true || echo false )"
+    if [[ -n "$SESSION_A" ]] && [[ -n "$SESSION_B" ]]; then
+      # Both sessions can list tools independently
+      TOOLS_A=$(mcp_post "$SESSION_A" \
+        '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')
+      check "Session A tools/list works" "$( contains "$TOOLS_A" "list_recordings" && echo true || echo false )"
 
-      # Verify 2nd session can execute a tool
-      LIST2_BODY=$(curl -s \
-        -X POST "${URL}/mcp" \
-        -H "Content-Type: application/json" \
-        -H "Accept: application/json, text/event-stream" \
-        -H "Authorization: Bearer ${API_KEY}" \
-        -H "Mcp-Session-Id: ${SESSION2_ID}" \
-        -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_recordings","arguments":{"limit":3}}}' 2>/dev/null || true)
+      TOOLS_B=$(mcp_post "$SESSION_B" \
+        '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}')
+      check "Session B tools/list works" "$( contains "$TOOLS_B" "list_recordings" && echo true || echo false )"
 
-      check "2nd session list_recordings executes" "$( contains "$LIST2_BODY" "content" && echo true || echo false )"
+      # Both sessions can execute tools independently
+      LIST_A=$(mcp_post "$SESSION_A" \
+        '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_recordings","arguments":{"limit":3}}}')
+      check "Session A list_recordings executes" "$( contains "$LIST_A" "content" && echo true || echo false )"
 
-      # Clean up session 2
+      LIST_B=$(mcp_post "$SESSION_B" \
+        '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_recordings","arguments":{"limit":3}}}')
+      check "Session B list_recordings executes" "$( contains "$LIST_B" "content" && echo true || echo false )"
+
+      # Kill session A, verify session B still works
       curl -s -X DELETE "${URL}/mcp" \
         -H "Authorization: Bearer ${API_KEY}" \
-        -H "Mcp-Session-Id: ${SESSION2_ID}" >/dev/null 2>&1 || true
+        -H "Mcp-Session-Id: ${SESSION_A}" >/dev/null 2>&1 || true
+
+      LIST_B_AFTER=$(mcp_post "$SESSION_B" \
+        '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"list_recordings","arguments":{"limit":2}}}')
+      check "Session B survives after Session A deleted" "$( contains "$LIST_B_AFTER" "content" && echo true || echo false )"
+
+      # Clean up session B
+      curl -s -X DELETE "${URL}/mcp" \
+        -H "Authorization: Bearer ${API_KEY}" \
+        -H "Mcp-Session-Id: ${SESSION_B}" >/dev/null 2>&1 || true
     fi
+
+    # ── 12. Health after sessions ─────────────────────────
+    echo ""
+    echo "--- Health (post-test) ---"
+    HEALTH_AFTER=$(http_body "${URL}/health")
+    check "/health still returns 200 after test sessions" "$( contains "$HEALTH_AFTER" '"ok"' && echo true || echo false )"
   fi
 else
   echo ""
