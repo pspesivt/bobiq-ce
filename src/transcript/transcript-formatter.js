@@ -273,12 +273,28 @@ function turnsToPlainText(turns) {
 }
 
 /**
+ * Check if an error is transient and worth retrying
+ */
+function isTransientError(error) {
+  const msg = error.message || '';
+  const transientPatterns = [
+    '503', '429', '500',
+    'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND',
+    'socket hang up', 'network error',
+    'high demand', 'overloaded', 'unavailable'
+  ];
+  return transientPatterns.some(p => msg.toLowerCase().includes(p.toLowerCase()));
+}
+
+/**
  * Generate title and summary using Gemini API
+ * Returns { title, summary, aiGenerated } where aiGenerated=false means Gemini failed.
  */
 async function generateMetadata(transcriptText, gemini, logger) {
   const defaultResult = {
     title: 'Meeting Recording',
-    summary: 'Transcript of recorded meeting.'
+    summary: 'Transcript of recorded meeting.',
+    aiGenerated: false
   };
 
   if (!gemini || !transcriptText || transcriptText.trim().length < 50) {
@@ -300,27 +316,44 @@ ${truncatedText}
 Respond ONLY with valid JSON in this exact format (no markdown, no code blocks):
 {"title": "Your Title Here", "summary": "Your summary here."}`;
 
-  try {
-    const result = await gemini.generateContent(prompt);
-    const responseText = result.response.text().trim();
+  const MAX_RETRIES = 3;
+  const BASE_DELAY_MS = 2000;
+  let lastError;
 
-    let jsonStr = responseText;
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    try {
+      const result = await gemini.generateContent(prompt);
+      const responseText = result.response.text().trim();
 
-    const jsonMatch = responseText.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
-    if (jsonMatch) {
-      jsonStr = jsonMatch[1].trim();
+      let jsonStr = responseText;
+
+      const jsonMatch = responseText.match(/```(?:json)?\s*([\s\S]*?)\s*```/);
+      if (jsonMatch) {
+        jsonStr = jsonMatch[1].trim();
+      }
+
+      const parsed = JSON.parse(jsonStr);
+
+      return {
+        title: parsed.title || defaultResult.title,
+        summary: parsed.summary || defaultResult.summary,
+        aiGenerated: true
+      };
+    } catch (error) {
+      lastError = error;
+
+      if (!isTransientError(error) || attempt === MAX_RETRIES) {
+        break;
+      }
+
+      const delay = BASE_DELAY_MS * Math.pow(2, attempt - 1);
+      logger?.warn?.(`Gemini API attempt ${attempt}/${MAX_RETRIES} failed: ${error.message}, retrying in ${delay}ms`);
+      await new Promise(resolve => setTimeout(resolve, delay));
     }
-
-    const parsed = JSON.parse(jsonStr);
-
-    return {
-      title: parsed.title || defaultResult.title,
-      summary: parsed.summary || defaultResult.summary
-    };
-  } catch (error) {
-    logger?.warn?.(`Gemini API failed: ${error.message}, using defaults`);
-    return defaultResult;
   }
+
+  logger?.warn?.(`Gemini API failed after ${MAX_RETRIES} attempts: ${lastError.message}, using defaults`);
+  return defaultResult;
 }
 
 /**
@@ -349,6 +382,10 @@ function buildFrontmatter(data) {
     .replace(/\n/g, ' ')
     .replace(/"/g, '\\"');
   lines.push(`summary: "${escapedSummary}"`);
+
+  if (data.aiGenerated !== undefined) {
+    lines.push(`ai_generated: ${data.aiGenerated}`);
+  }
 
   lines.push('---');
 
@@ -439,7 +476,7 @@ async function formatSingleTranscript(options) {
     const meetingDate = metadata.recording?.started_at || new Date().toISOString();
 
     // Generate title and summary using Gemini
-    let generatedMeta = { title: 'Meeting Recording', summary: 'Transcript of recorded meeting.' };
+    let generatedMeta = { title: 'Meeting Recording', summary: 'Transcript of recorded meeting.', aiGenerated: false };
 
     if (geminiApiKey) {
       const genAI = new GoogleGenerativeAI(geminiApiKey);
@@ -461,7 +498,8 @@ async function formatSingleTranscript(options) {
       date: meetingDate,
       duration: formatDuration(duration),
       participants,
-      summary: generatedMeta.summary
+      summary: generatedMeta.summary,
+      aiGenerated: generatedMeta.aiGenerated
     });
 
     const body = buildTranscriptBody(turns);
@@ -592,6 +630,211 @@ async function formatAllTranscripts(options) {
   return result;
 }
 
+/**
+ * Parse YAML frontmatter from transcript.txt content.
+ * Returns { frontmatter: Object, body: string } or null if no frontmatter found.
+ */
+function parseFrontmatter(content) {
+  const match = content.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+  if (!match) return null;
+
+  const yamlBlock = match[1];
+  const body = match[2];
+  const frontmatter = {};
+
+  for (const line of yamlBlock.split('\n')) {
+    // Skip participant list items
+    if (line.trim().startsWith('- ')) continue;
+    // Skip section headers like "participants:"
+    const kvMatch = line.match(/^(\w[\w_]*?):\s*(.+)$/);
+    if (kvMatch) {
+      let val = kvMatch[2].trim();
+      // Strip surrounding quotes
+      if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+        val = val.slice(1, -1);
+      }
+      // Parse booleans
+      if (val === 'true') val = true;
+      else if (val === 'false') val = false;
+
+      frontmatter[kvMatch[1]] = val;
+    }
+  }
+
+  return { frontmatter, body };
+}
+
+/**
+ * Patch a transcript.txt file in GCS to add fields to frontmatter.
+ * Does NOT call Gemini — just inserts fields before the closing ---.
+ *
+ * @param {Bucket} bucket - GCS bucket
+ * @param {string} gcsFilePath - Path to transcript.txt in bucket
+ * @param {Object} fieldsToAdd - Key-value map of fields to insert (e.g. { ai_generated: true, slug: 'my-slug' })
+ * @param {Object} logger
+ * @returns {Promise<boolean>}
+ */
+async function patchFrontmatter(bucket, gcsFilePath, fieldsToAdd, logger) {
+  const file = bucket.file(gcsFilePath);
+  const [buffer] = await file.download();
+  const content = buffer.toString('utf-8');
+
+  // Find the closing --- and insert fields before it
+  const closingIdx = content.indexOf('\n---\n', 4); // skip opening ---
+  if (closingIdx === -1) {
+    logger?.warn?.(`Cannot patch ${gcsFilePath}: no closing frontmatter delimiter`);
+    return false;
+  }
+
+  const fieldLines = Object.entries(fieldsToAdd)
+    .map(([key, value]) => `\n${key}: ${value}`)
+    .join('');
+
+  const patched = content.slice(0, closingIdx) +
+    fieldLines +
+    content.slice(closingIdx);
+
+  await file.save(patched, {
+    contentType: 'text/plain; charset=utf-8',
+    metadata: { contentDisposition: 'inline' }
+  });
+
+  return true;
+}
+
+const DEFAULT_TITLE = 'Meeting Recording';
+
+/**
+ * Backfill ai_generated flag, missing slugs, and reformat default-title transcripts.
+ *
+ * For each transcript.txt across all specified tenant prefixes:
+ * - Has ai_generated field AND slug already → skip
+ * - Has non-default title, missing flag/slug → patch missing fields
+ * - Has default "Meeting Recording" title → full reformat via Gemini
+ *
+ * @param {Object} options
+ * @param {Bucket} options.bucket - GCS bucket
+ * @param {string[]} options.tenantPrefixes - e.g. ['myco/recordings/', 'globex/recordings/']
+ * @param {string} options.geminiApiKey
+ * @param {string} options.geminiModelName
+ * @param {boolean} options.dryRun
+ * @param {Object} options.logger
+ * @returns {Promise<{patched: number, slugPatched: number, reformatted: number, skipped: number, failed: string[]}>}
+ */
+async function backfillTranscripts(options) {
+  const {
+    bucket,
+    tenantPrefixes,
+    geminiApiKey,
+    geminiModelName = 'gemini-2.5-flash-lite',
+    dryRun = false,
+    logger = console
+  } = options;
+
+  const result = { patched: 0, slugPatched: 0, reformatted: 0, skipped: 0, failed: [] };
+
+  for (const prefix of tenantPrefixes) {
+    logger.log(`\nScanning: ${prefix}`);
+
+    const [files] = await bucket.getFiles({ prefix });
+    const transcriptTxtFiles = files
+      .filter(f => f.name.endsWith('/transcript.txt'))
+      .map(f => f.name);
+
+    logger.log(`  Found ${transcriptTxtFiles.length} transcript.txt files`);
+
+    for (const filePath of transcriptTxtFiles) {
+      const folderPath = filePath.replace('/transcript.txt', '');
+
+      try {
+        const [buffer] = await bucket.file(filePath).download();
+        const content = buffer.toString('utf-8');
+        const parsed = parseFrontmatter(content);
+
+        if (!parsed) {
+          logger.warn(`  [SKIP] ${folderPath}: no frontmatter found`);
+          result.skipped++;
+          continue;
+        }
+
+        const { frontmatter } = parsed;
+        const hasFlag = frontmatter.ai_generated !== undefined;
+        const hasDefaultTitle = frontmatter.title === DEFAULT_TITLE;
+        const hasSlug = !!frontmatter.slug;
+
+        if (hasFlag && !hasDefaultTitle && hasSlug) {
+          // Already good
+          result.skipped++;
+          continue;
+        }
+
+        if (hasDefaultTitle) {
+          // Needs full Gemini reformat (will also generate slug)
+          logger.log(`  [REFORMAT] ${folderPath} (default title)`);
+          if (!dryRun) {
+            const formatResult = await formatSingleTranscript({
+              gcsPath: folderPath,
+              bucket,
+              geminiApiKey,
+              geminiModelName,
+              dryRun: false,
+              gcsOnly: true,
+              logger
+            });
+            if (formatResult.success) {
+              result.reformatted++;
+            } else {
+              result.failed.push(`${folderPath}: ${formatResult.error}`);
+            }
+            // Rate limit between Gemini calls
+            await new Promise(resolve => setTimeout(resolve, 1500));
+          } else {
+            result.reformatted++;
+          }
+        } else {
+          // Non-default title — patch missing fields (flag and/or slug)
+          const fieldsToAdd = {};
+          const reasons = [];
+
+          if (!hasFlag) {
+            fieldsToAdd.ai_generated = true;
+            reasons.push('ai_generated: true');
+          }
+          if (!hasSlug && frontmatter.title) {
+            fieldsToAdd.slug = slugify(frontmatter.title);
+            reasons.push(`slug: ${fieldsToAdd.slug}`);
+          }
+
+          if (Object.keys(fieldsToAdd).length === 0) {
+            result.skipped++;
+            continue;
+          }
+
+          logger.log(`  [PATCH] ${folderPath} (add ${reasons.join(', ')})`);
+          if (!dryRun) {
+            const ok = await patchFrontmatter(bucket, filePath, fieldsToAdd, logger);
+            if (ok) {
+              if (fieldsToAdd.ai_generated !== undefined) result.patched++;
+              if (fieldsToAdd.slug) result.slugPatched++;
+            } else {
+              result.failed.push(`${folderPath}: patch failed`);
+            }
+          } else {
+            if (fieldsToAdd.ai_generated !== undefined) result.patched++;
+            if (fieldsToAdd.slug) result.slugPatched++;
+          }
+        }
+
+      } catch (error) {
+        logger.error(`  [ERROR] ${folderPath}: ${error.message}`);
+        result.failed.push(`${folderPath}: ${error.message}`);
+      }
+    }
+  }
+
+  return result;
+}
+
 // ============================================================================
 // EXPORTS
 // ============================================================================
@@ -599,6 +842,7 @@ async function formatAllTranscripts(options) {
 module.exports = {
   formatSingleTranscript,
   formatAllTranscripts,
+  backfillTranscripts,
   slugify,
   generateFilename,
   parseMeetingPlatform,
@@ -608,5 +852,7 @@ module.exports = {
   calculateDuration,
   extractParticipants,
   buildFrontmatter,
-  buildTranscriptBody
+  buildTranscriptBody,
+  parseFrontmatter,
+  isTransientError
 };

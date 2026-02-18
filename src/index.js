@@ -125,6 +125,7 @@ program
   .description('Format transcript JSON to readable text files')
   .option('--dry-run', 'Preview without writing')
   .option('--force', 'Overwrite existing files')
+  .option('--backfill', 'Scan all tenants, add ai_generated flag, reformat default-title transcripts')
   .option('--bucket <name>', 'Override GCS bucket', getGcsBucket())
   .option('--path <gcs-path>', 'Process single folder')
   .option('--model <name>', 'Gemini model override', getGeminiModelName())
