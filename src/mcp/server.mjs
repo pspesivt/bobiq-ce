@@ -15,6 +15,13 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { batchRecognize, convertSttToRecallFormat } from './stt.mjs';
+import { getProtocol } from './protocols.mjs';
+import {
+  listKnowledgeBase,
+  addKnowledgeBaseDoc,
+  removeKnowledgeBaseDoc,
+} from './rag.mjs';
+import { generateNotes } from './notes.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -157,7 +164,10 @@ function withTenant(shape) {
 // MCP SERVER FACTORY
 // ============================================================================
 
-const DOWNLOADABLE_FILES = ['video.mp4', 'audio.mp3', 'transcript.json', 'participants.json', 'transcript.txt'];
+const DOWNLOADABLE_FILES = [
+  'video.mp4', 'audio.mp3', 'transcript.json', 'participants.json', 'transcript.txt',
+  'notes-distilled.md', 'notes-detailed-notes.md', 'notes-executive-summary.md',
+];
 const UPLOAD_EXTENSIONS = { '.mp4': 'video.mp4', '.webm': 'video.mp4', '.mp3': 'audio.mp3', '.wav': 'audio.mp3', '.m4a': 'audio.mp3', '.ogg': 'audio.mp3' };
 const CONTENT_TYPES = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg' };
 
@@ -485,6 +495,109 @@ function createMcpServer() {
       return textResult(
         `Transcription complete.\n\nSegments: ${transcriptJson.length}\nFormat: ${formatResult.success ? 'OK' : 'failed (' + formatResult.error + ')'}\n\nPreview:\n${(transcript || '').slice(0, 1500)}`,
       );
+    },
+  );
+
+  // ---------- Tool 7: generate_notes ----------
+
+  server.tool(
+    'generate_notes',
+    'Generate meeting notes using a specified protocol (distilled, detailed-notes, executive-summary). Auto-generates distilled notes as prerequisite. Uses hybrid RAG for context from previous meetings.',
+    withTenant({
+      recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
+      protocol: z.string().default('detailed-notes').describe('Protocol: distilled, detailed-notes, or executive-summary'),
+      context: z.string().optional().describe('Additional context to include in the prompt'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      validatePath(params.recording_path);
+      const protocol = params.protocol || 'detailed-notes';
+      const geminiApiKey = getGeminiApiKey();
+
+      const result = await generateNotes({
+        bucket, tenant,
+        recordingPath: params.recording_path,
+        geminiApiKey,
+        protocol,
+        context: params.context,
+        readGcsText,
+      });
+
+      if (result.error) {
+        return textResult(`Error: ${result.error}`);
+      }
+
+      // Idempotency: notes already existed
+      if (result.skipped) {
+        return textResult(
+          `Notes already exist for protocol "${protocol}". Preview:\n\n${result.notes.slice(0, 2000)}`,
+        );
+      }
+
+      const output = [...result.log];
+      const protocolDef = getProtocol(protocol);
+      output.push('');
+      output.push(`--- ${protocolDef?.meta?.title || protocol} ---`);
+      output.push('');
+      output.push(result.notes.slice(0, 3000));
+      if (result.notes.length > 3000) {
+        output.push(`\n... (${result.notes.length} chars total, truncated in preview)`);
+      }
+
+      return textResult(output.join('\n'));
+    },
+  );
+
+  // ---------- Tool 8: list_knowledge_base ----------
+
+  server.tool(
+    'list_knowledge_base',
+    'List all knowledge base documents for the tenant. Returns document names and content.',
+    withTenant({}),
+    async (params) => {
+      const tenant = getTenant(params);
+      const docs = await listKnowledgeBase(bucket, tenant);
+
+      if (docs.length === 0) {
+        return textResult('Knowledge base is empty. Use add_knowledge_base_doc to add documents.');
+      }
+
+      return jsonResult({
+        count: docs.length,
+        documents: docs.map(d => ({ name: d.name, content_preview: d.content.slice(0, 200) })),
+      });
+    },
+  );
+
+  // ---------- Tool 9: add_knowledge_base_doc ----------
+
+  server.tool(
+    'add_knowledge_base_doc',
+    'Add or update a knowledge base document. KB docs provide context for meeting notes generation.',
+    withTenant({
+      name: z.string().describe('Document name (e.g. "project-overview", "team-roster")'),
+      content: z.string().describe('Markdown content of the document'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      await addKnowledgeBaseDoc(bucket, tenant, params.name, params.content);
+      return textResult(`Knowledge base document "${params.name}" saved.`);
+    },
+  );
+
+  // ---------- Tool 10: remove_knowledge_base_doc ----------
+
+  server.tool(
+    'remove_knowledge_base_doc',
+    'Remove a knowledge base document.',
+    withTenant({
+      name: z.string().describe('Document name to remove'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      const removed = await removeKnowledgeBaseDoc(bucket, tenant, params.name);
+      if (!removed) return textResult(`Document "${params.name}" not found.`);
+      return textResult(`Knowledge base document "${params.name}" removed.`);
     },
   );
 
