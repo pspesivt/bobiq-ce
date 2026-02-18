@@ -19,6 +19,36 @@ Three protocols produce different outputs from the same meeting transcript:
 
 When you request `detailed-notes` or `executive-summary`, `distilled` is auto-generated as a prerequisite if it doesn't exist.
 
+## Automatic Generation
+
+Notes are generated automatically whenever `transcript.txt` is written to GCS, via an Eventarc-triggered Cloud Function (`generateNotesOnTranscript`).
+
+**Trigger**: GCS `object.finalize` on `*/recordings/*/transcript.txt` files.
+
+**Always generated**: `distilled` — foundation notes + topic extraction + RAG embedding. Cannot be disabled.
+
+**Per-tenant config**: Additional protocols controlled by `auto_notes` in `assets/tenants.json`:
+```json
+{
+  "myco": {
+    "auto_notes": ["detailed-notes", "executive-summary"]
+  }
+}
+```
+
+**Fire-and-forget**: Runs as a separate Cloud Function, completely decoupled from the transcript pipeline. Transcript formatting success is never affected by notes failures.
+
+**Idempotent**: `generateNotes()` skips any protocol whose output file already exists. Safe if notes were manually generated first or if the trigger fires more than once.
+
+**Disable additional protocols for a tenant**: Set `"auto_notes": []` — distilled still generates (hardcoded).
+
+**Fully disable**: Remove the `generateNotesOnTranscript` Cloud Function deployment from `scripts/deploy-functions.sh`.
+
+**Verify**: Check GCS for notes files after a transcript is processed:
+```bash
+gcloud storage ls "gs://$GCS_BUCKET_NAME/{tenant}/recordings/YYYY/MM/DD/HHmmss-{id}/notes-*.md"
+```
+
 ## MCP Tools Reference
 
 ### `generate_notes`

@@ -25,9 +25,9 @@ assets/
     distilled.md           Foundation: compressed notes + topic extraction
     detailed-notes.md      6-step exhaustive notes
     executive-summary.md   One-page summary
-  tenants.json             Tenant registry
+  tenants.json             Tenant registry (bot_name + auto_notes per tenant)
   bot-setup.*.json         Per-tenant bot configuration
-functions/                 Cloud Functions (webhooks, scheduled processing)
+functions/                 Cloud Functions (webhook, calendar OAuth, scheduler, GCS notes trigger)
 docs/                      Documentation
 ```
 
@@ -89,3 +89,25 @@ CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs`
 | `GEMINI_NOTES_MODEL` | No | Override model for all notes protocols |
 | `GCS_CREDENTIALS_FILE` | No | Path to service account JSON |
 | `MCP_TRANSPORT` | No | Set to `http` for Cloud Run mode (default: stdio) |
+
+## Cloud Functions
+
+| Function | Trigger | Purpose |
+|----------|---------|---------|
+| `handleRecallWebhook` | HTTP (public) | Recall.ai webhook handler |
+| `handleCalendarOAuth` | HTTP (public) | Google OAuth callback for Calendar V2 |
+| `processNewRecordings` | HTTP (Cloud Scheduler) | Catch missed recordings every 4h |
+| `generateNotesOnTranscript` | Eventarc GCS object.finalize | Auto-generate notes when transcript.txt is written |
+
+## Tenant Config (`assets/tenants.json`)
+
+Each tenant has `bot_name` and optional `auto_notes` (list of additional protocols to auto-generate after transcript formatting). `distilled` is always generated regardless of config.
+
+```json
+{
+  "myco": {
+    "bot_name": "Atlas",
+    "auto_notes": ["detailed-notes", "executive-summary"]
+  }
+}
+```
