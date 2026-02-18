@@ -7,7 +7,7 @@
  * Modified from project codebase to accept injected storage client.
  */
 
-const { GoogleGenerativeAI } = require('@google/generative-ai');
+// @google/genai loaded via dynamic import() inside async functions (CJS compat)
 const fs = require('fs');
 const path = require('path');
 
@@ -290,14 +290,14 @@ function isTransientError(error) {
  * Generate title and summary using Gemini API
  * Returns { title, summary, aiGenerated } where aiGenerated=false means Gemini failed.
  */
-async function generateMetadata(transcriptText, gemini, logger) {
+async function generateMetadata(transcriptText, ai, modelName, logger) {
   const defaultResult = {
     title: 'Meeting Recording',
     summary: 'Transcript of recorded meeting.',
     aiGenerated: false
   };
 
-  if (!gemini || !transcriptText || transcriptText.trim().length < 50) {
+  if (!ai || !transcriptText || transcriptText.trim().length < 50) {
     return defaultResult;
   }
 
@@ -322,8 +322,11 @@ Respond ONLY with valid JSON in this exact format (no markdown, no code blocks):
 
   for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
     try {
-      const result = await gemini.generateContent(prompt);
-      const responseText = result.response.text().trim();
+      const result = await ai.models.generateContent({
+        model: modelName,
+        contents: prompt,
+      });
+      const responseText = result.text.trim();
 
       let jsonStr = responseText;
 
@@ -479,11 +482,11 @@ async function formatSingleTranscript(options) {
     let generatedMeta = { title: 'Meeting Recording', summary: 'Transcript of recorded meeting.', aiGenerated: false };
 
     if (geminiApiKey) {
-      const genAI = new GoogleGenerativeAI(geminiApiKey);
-      const model = genAI.getGenerativeModel({ model: geminiModelName });
+      const { GoogleGenAI } = await import('@google/genai');
+      const ai = new GoogleGenAI({ apiKey: geminiApiKey });
 
       const plainText = turnsToPlainText(turns);
-      generatedMeta = await generateMetadata(plainText, model, logger);
+      generatedMeta = await generateMetadata(plainText, ai, geminiModelName, logger);
 
       // Rate limit
       await new Promise(resolve => setTimeout(resolve, 1000));
