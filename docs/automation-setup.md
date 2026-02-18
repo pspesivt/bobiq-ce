@@ -36,9 +36,11 @@ gcloud config set account alex@myco.dev
 bash scripts/deploy-functions.sh
 ```
 
-Deploys two functions:
+Deploys four functions:
 - `handleRecallWebhook` - public HTTP endpoint for Recall.ai webhooks
+- `handleCalendarOAuth` - public HTTP endpoint for Google OAuth callback
 - `processNewRecordings` - authenticated HTTP endpoint for Cloud Scheduler
+- `generateNotesOnTranscript` - GCS Eventarc trigger for automatic notes generation
 
 Also creates a Cloud Scheduler job that runs every 4 hours.
 
@@ -91,10 +93,17 @@ Recall.ai webhook (recording.done)
 Recall.ai webhook (transcript.done)
   → handleRecallWebhook: fetch bot details → extract tenant from metadata
   → download artifacts to {tenant}/recordings/...
-  → format with Gemini → delete from Recall
+  → format with Gemini → transcript.txt written to GCS → delete from Recall
+  → GCS object.finalize triggers generateNotesOnTranscript
+    → distilled notes (always) + tenant-configured protocols + RAG indexing
 
 Cloud Scheduler (every 4 hours)
   → processNewRecordings: catch missed recordings, resolve tenant per bot, process up to 20
+  → transcript.txt written to GCS → same GCS trigger fires → notes generated
+
+MCP upload (process_upload tool)
+  → STT v2 transcription → format transcript → transcript.txt written to GCS
+  → same GCS trigger fires → notes generated
 ```
 
 Tenant routing is automatic — bots tagged with `metadata.tenant` at creation time route recordings to the correct GCS prefix. See [multi-tenancy.md](multi-tenancy.md).
@@ -110,3 +119,34 @@ State is tracked by GCS file presence: if `transcript.txt` exists in the recordi
 **Transcription not triggering**: Check if the recording's transcript status is already "done". Look at function logs for errors.
 
 **Scheduled sync timing out**: The function has a 540s timeout. If you have more than 20 unprocessed recordings, it will process 20 per run and catch up over multiple runs.
+
+## Automated Notes Generation
+
+When any pipeline writes `transcript.txt` to GCS, a separate Cloud Function (`generateNotesOnTranscript`) fires automatically via Eventarc GCS `object.finalize` trigger.
+
+**What it generates:**
+- `distilled` notes (always, hardcoded) — foundation notes + topic extraction + RAG embedding
+- Additional protocols from tenant config (`auto_notes` in `tenants.json`)
+
+**Tenant configuration** (`assets/tenants.json`):
+```json
+{
+  "myco": {
+    "bot_name": "Atlas",
+    "auto_notes": ["detailed-notes", "executive-summary"]
+  }
+}
+```
+
+Set `auto_notes: []` to only generate distilled. Distilled cannot be disabled (it's the RAG foundation).
+
+**Check function logs:**
+```bash
+gcloud functions logs read generateNotesOnTranscript --region=us-west1 --limit=50
+```
+
+**Troubleshooting:**
+
+- **Notes not appearing**: Check that the Eventarc trigger exists (`gcloud eventarc triggers list --location=us-west1`). Verify `GEMINI_API_KEY` secret is accessible.
+- **Eventarc trigger not firing**: Ensure `eventarc.googleapis.com` API is enabled and GCS service agent has `roles/pubsub.publisher` (run `bash scripts/init-infra.sh`).
+- **Notes generated for wrong tenant**: The function parses the tenant from the GCS object path (first segment). Verify recordings land in the correct `{tenant}/recordings/` prefix.
