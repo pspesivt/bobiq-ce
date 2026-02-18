@@ -1,0 +1,91 @@
+# Schrodinger
+
+Meeting recording bot platform: CLI + Cloud Functions + MCP server. Multi-tenant.
+
+## Project Structure
+
+```
+src/
+  index.js                 CLI entrypoint (CJS)
+  mcp/
+    server.mjs             MCP server — 10 tools, dual stdio/http transport (ESM)
+    notes.mjs              Notes generation pipeline — shared by MCP + CLI (ESM)
+    stt.mjs                Google STT v2 BatchRecognize (ESM)
+    protocols.mjs          Protocol loader + template renderer (ESM)
+    rag.mjs                RAG abstraction: indexing, retrieval, knowledge base (ESM)
+  transcript/
+    recall-downloader.js   Download recordings from Recall.ai to GCS (CJS)
+    transcript-formatter.js Format transcript JSON → transcript.txt with Gemini (CJS)
+  utils/
+    config.js              Environment config, tenant registry (CJS)
+    gcs.js                 GCS client factory (CJS)
+    embeddings.js          Embedding generation, similarity scoring, hybrid RAG utils (CJS)
+assets/
+  protocols/               Meeting notes protocol templates (auto-discovered)
+    distilled.md           Foundation: compressed notes + topic extraction
+    detailed-notes.md      6-step exhaustive notes
+    executive-summary.md   One-page summary
+  tenants.json             Tenant registry
+  bot-setup.*.json         Per-tenant bot configuration
+functions/                 Cloud Functions (webhooks, scheduled processing)
+docs/                      Documentation
+```
+
+## Module System
+
+CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs` for ESM. ESM files import CJS modules via `createRequire()`. Never import ESM from CJS.
+
+## MCP Server Tools
+
+| # | Tool | Purpose |
+|---|------|---------|
+| 1 | `list_recordings` | List recordings filtered by date |
+| 2 | `get_transcript` | Fetch transcript.txt (or raw JSON fallback) |
+| 3 | `get_metadata` | Fetch metadata.json |
+| 4 | `get_download_url` | Signed download URL (15min expiry) |
+| 5 | `create_upload_url` | Signed upload URL for recording files |
+| 6 | `process_upload` | STT v2 transcription + formatting pipeline |
+| 7 | `generate_notes` | Meeting notes generation with hybrid RAG |
+| 8 | `list_knowledge_base` | List tenant KB documents |
+| 9 | `add_knowledge_base_doc` | Add/update KB document |
+| 10 | `remove_knowledge_base_doc` | Remove KB document |
+
+## GCS Storage Layout
+
+```
+{tenant}/
+  config/
+    embeddings-index.json              Hybrid RAG embeddings index
+    knowledge-base/*.md                Per-tenant knowledge base documents
+    mcp-api-keys.json                  API keys for HTTP mode auth
+    calendars.json                     Calendar-to-tenant mapping
+  recordings/YYYY/MM/DD/HHmmss-{id}/
+    video.mp4, audio.mp3
+    transcript.json, transcript.txt
+    metadata.json, participants.json
+    notes-distilled.md                 Distilled meeting notes
+    notes-detailed-notes.md            Detailed meeting notes
+    notes-executive-summary.md         Executive summary
+```
+
+## Key Documentation
+
+- [Meeting Notes System](docs/meeting-notes.md) — protocols, RAG, knowledge base, adding new protocols, swapping RAG implementation
+- [Transcript Processing](docs/transcripts.md) — CLI commands, output format
+- [Multi-Tenancy](docs/multi-tenancy.md) — tenant routing, bot config, calendar integration
+- [Automation Setup](docs/automation-setup.md) — webhook pipeline, Cloud Functions
+- [Deployment Upgrade](docs/deployment-upgrade.md) — multi-tenancy migration steps
+- [Deploy Notes](docs/deploy-notes.md) — Cloud Run upgrade for meeting notes
+
+## Environment Variables
+
+| Variable | Required | Purpose |
+|----------|----------|---------|
+| `RECALL_API_KEY` | CLI/Functions | Recall.ai API key |
+| `GCS_BUCKET_NAME` | All | GCS bucket name |
+| `GCP_PROJECT` | STT/Functions | GCP project ID |
+| `GEMINI_API_KEY` | Formatting/Notes | Gemini API key |
+| `GEMINI_MODEL_NAME` | No | Override model for transcript formatting (default: gemini-2.5-flash-lite) |
+| `GEMINI_NOTES_MODEL` | No | Override model for all notes protocols |
+| `GCS_CREDENTIALS_FILE` | No | Path to service account JSON |
+| `MCP_TRANSPORT` | No | Set to `http` for Cloud Run mode (default: stdio) |

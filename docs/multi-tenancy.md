@@ -182,10 +182,27 @@ No code changes required. Just config files + redeploy.
 
 ```
 gs://bucket/
-├── myco/recordings/2025/01/22/143000-abc123/    # Alex / Atlas
-├── globex/recordings/2025/01/22/143000-ghi789/ # Jordan / Beacon
-└── recordings/                                   # Legacy (empty after migration)
+├── myco/
+│   ├── config/
+│   │   ├── embeddings-index.json              # Hybrid RAG embeddings index
+│   │   ├── knowledge-base/*.md                # Knowledge base documents
+│   │   └── mcp-api-keys.json                  # API keys for HTTP mode
+│   └── recordings/2025/01/22/143000-abc123/   # Alex / Atlas
+│       ├── transcript.txt, transcript.json, metadata.json, ...
+│       ├── notes-distilled.md                 # Generated meeting notes
+│       ├── notes-detailed-notes.md
+│       └── notes-executive-summary.md
+├── globex/
+│   ├── config/
+│   │   └── ...                                # Same structure as myco
+│   └── recordings/2025/01/22/143000-ghi789/   # Jordan / Beacon
+├── config/
+│   ├── mcp-api-keys.json                      # Shared API keys
+│   └── calendars.json                         # Calendar-to-tenant mapping
+└── recordings/                                 # Legacy (empty after migration)
 ```
+
+See [meeting-notes.md](meeting-notes.md) for details on the notes generation system and knowledge base.
 
 ## Rate Limits (Shared)
 
