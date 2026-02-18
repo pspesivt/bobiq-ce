@@ -137,6 +137,24 @@ program
     await execute(options);
   });
 
+// Generate meeting notes command
+program
+  .command('notes [recording-path]')
+  .description('Generate AI meeting notes (single recording or --backfill all)')
+  .option('--protocol <name>', 'Protocol (distilled, detailed-notes, executive-summary)', 'detailed-notes')
+  .option('--tenant <id>', 'Tenant identifier', 'myco')
+  .option('--backfill', 'Generate distilled notes + index ALL recordings missing them')
+  .option('--force', 'Overwrite existing notes and re-index (use with --backfill)')
+  .option('--bucket <name>', 'Override GCS bucket', getGcsBucket())
+  .option('--context <text>', 'Additional context for the prompt')
+  .option('--dry-run', 'Preview what would be generated without writing')
+  .option('--json', 'Output as JSON')
+  .option('--verbose', 'Enable debug logging')
+  .action(async (recordingPath, options) => {
+    const { execute } = require('./commands/generate-notes');
+    await execute(recordingPath, options);
+  });
+
 // Parse arguments
 program.parse(process.argv);
 
