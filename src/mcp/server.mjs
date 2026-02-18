@@ -154,346 +154,356 @@ function withTenant(shape) {
 }
 
 // ============================================================================
-// MCP SERVER
+// MCP SERVER FACTORY
 // ============================================================================
 
-const server = new McpServer({
-  name: 'schrodinger',
-  version: '1.0.0',
-});
-
-// ---------- Tool 1: list_recordings ----------
-
-server.tool(
-  'list_recordings',
-  'List meeting recordings. Filter by date (YYYY, YYYY-MM, or YYYY-MM-DD). Returns recording paths with dates.',
-  withTenant({
-    date: z.string().optional().describe('Filter: YYYY, YYYY-MM, or YYYY-MM-DD'),
-    limit: z.number().default(20).describe('Max results to return'),
-  }),
-  async (params) => {
-    const tenant = getTenant(params);
-    let prefix = `${tenant}/recordings/`;
-    if (params.date) {
-      // Normalize date to path prefix: 2026 -> 2026/, 2026-02 -> 2026/02/, 2026-02-15 -> 2026/02/15/
-      prefix += params.date.replace(/-/g, '/') + '/';
-    }
-
-    // Use delimiter-based listing to get "directory" prefixes without scanning every file
-    const [, , apiResponse] = await bucket.getFiles({
-      prefix,
-      delimiter: '/',
-      autoPaginate: false,
-    });
-
-    // apiResponse.prefixes contains subdirectory-like prefixes
-    let prefixes = apiResponse.prefixes || [];
-
-    // If we're at the recording level (4 path segments under tenant), return those
-    // Otherwise recurse into subdirectories
-    // Path structure: {tenant}/recordings/YYYY/MM/DD/HHmmss-{id}/
-    const depth = prefix.replace(/\/$/, '').split('/').length; // tenant/recordings = 2, +YYYY = 3, +MM = 4, +DD = 5
-
-    if (depth < 5) {
-      // We're above the day level — list subdirectories
-      const dirs = prefixes.slice(0, params.limit).map(p => {
-        const relative = p.replace(`${tenant}/recordings/`, '').replace(/\/$/, '');
-        return relative;
-      });
-      return jsonResult({
-        level: depth <= 2 ? 'years' : depth === 3 ? 'months' : 'days',
-        prefix: prefix.replace(`${tenant}/recordings/`, ''),
-        items: dirs,
-        count: dirs.length,
-        total_available: prefixes.length,
-      });
-    }
-
-    // At day level — list actual recordings
-    const recordings = prefixes.slice(0, params.limit).map(p => {
-      const relative = p.replace(`${tenant}/recordings/`, '').replace(/\/$/, '');
-      return relative;
-    });
-
-    return jsonResult({
-      level: 'recordings',
-      prefix: prefix.replace(`${tenant}/recordings/`, ''),
-      items: recordings,
-      count: recordings.length,
-      total_available: prefixes.length,
-    });
-  },
-);
-
-// ---------- Tool 2: get_transcript ----------
-
-server.tool(
-  'get_transcript',
-  'Get the formatted transcript (text with YAML frontmatter) for a recording. Returns transcript.txt content, falls back to raw transcript.json.',
-  withTenant({
-    recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
-  }),
-  async (params) => {
-    const tenant = getTenant(params);
-    validatePath(params.recording_path);
-    const prefix = recordingPrefix(tenant, params.recording_path);
-
-    // Try transcript.txt first (formatted), fall back to transcript.json (raw)
-    const txt = await readGcsText(`${prefix}transcript.txt`);
-    if (txt) return textResult(txt);
-
-    const json = await readGcsJson(`${prefix}transcript.json`);
-    if (json) {
-      return textResult(
-        `[Raw transcript — no formatted version available]\n\n${JSON.stringify(json, null, 2).slice(0, 10000)}`,
-      );
-    }
-
-    return textResult('No transcript found for this recording.');
-  },
-);
-
-// ---------- Tool 3: get_metadata ----------
-
-server.tool(
-  'get_metadata',
-  'Get metadata for a recording (meeting info, participants, duration, artifacts).',
-  withTenant({
-    recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
-  }),
-  async (params) => {
-    const tenant = getTenant(params);
-    validatePath(params.recording_path);
-    const prefix = recordingPrefix(tenant, params.recording_path);
-
-    const metadata = await readGcsJson(`${prefix}metadata.json`);
-    if (!metadata) return textResult('No metadata found for this recording.');
-    return jsonResult(metadata);
-  },
-);
-
-// ---------- Tool 4: get_download_url ----------
-
 const DOWNLOADABLE_FILES = ['video.mp4', 'audio.mp3', 'transcript.json', 'participants.json', 'transcript.txt'];
-
-server.tool(
-  'get_download_url',
-  'Get a temporary signed download URL for a recording file. URL expires in 15 minutes.',
-  withTenant({
-    recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
-    filename: z.enum(DOWNLOADABLE_FILES).describe('File to download'),
-  }),
-  async (params) => {
-    const tenant = getTenant(params);
-    validatePath(params.recording_path);
-    const prefix = recordingPrefix(tenant, params.recording_path);
-    const filePath = `${prefix}${params.filename}`;
-
-    const file = bucket.file(filePath);
-    const [exists] = await file.exists();
-    if (!exists) return textResult(`File not found: ${params.filename}`);
-
-    const [url] = await file.getSignedUrl({
-      version: 'v4',
-      action: 'read',
-      expires: Date.now() + 15 * 60 * 1000,
-    });
-
-    return jsonResult({ url, filename: params.filename, expires_in: '15 minutes' });
-  },
-);
-
-// ---------- Tool 5: create_upload_url ----------
-
 const UPLOAD_EXTENSIONS = { '.mp4': 'video.mp4', '.webm': 'video.mp4', '.mp3': 'audio.mp3', '.wav': 'audio.mp3', '.m4a': 'audio.mp3', '.ogg': 'audio.mp3' };
 const CONTENT_TYPES = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg' };
 
-server.tool(
-  'create_upload_url',
-  'Create a signed upload URL for a meeting recording file. Returns a PUT URL (1-hour expiry) and a recording_id to use with process_upload.',
-  withTenant({
-    filename: z.string().describe('Original filename (e.g. standup-2026-02-16.mp3)'),
-    content_type: z.string().optional().describe('MIME type (auto-detected from extension if omitted)'),
-  }),
-  async (params) => {
-    const tenant = getTenant(params);
+/**
+ * Create a new McpServer instance with all tools registered.
+ * The MCP SDK requires one McpServer per transport/session — calling
+ * server.connect() twice on the same instance throws. This factory
+ * lets us mint a fresh instance for every HTTP session while reusing
+ * the same tool definitions and module-level globals (bucket, tenantCtx, etc.).
+ */
+function createMcpServer() {
+  const server = new McpServer({
+    name: 'schrodinger',
+    version: '1.0.0',
+  });
 
-    const ext = '.' + params.filename.split('.').pop().toLowerCase();
-    const targetFile = UPLOAD_EXTENSIONS[ext];
-    if (!targetFile) {
-      return textResult(`Unsupported file type: ${ext}. Supported: ${Object.keys(UPLOAD_EXTENSIONS).join(', ')}`);
-    }
+  // ---------- Tool 1: list_recordings ----------
 
-    const contentType = params.content_type || CONTENT_TYPES[ext] || 'application/octet-stream';
+  server.tool(
+    'list_recordings',
+    'List meeting recordings. Filter by date (YYYY, YYYY-MM, or YYYY-MM-DD). Returns recording paths with dates.',
+    withTenant({
+      date: z.string().optional().describe('Filter: YYYY, YYYY-MM, or YYYY-MM-DD'),
+      limit: z.number().default(20).describe('Max results to return'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      let prefix = `${tenant}/recordings/`;
+      if (params.date) {
+        // Normalize date to path prefix: 2026 -> 2026/, 2026-02 -> 2026/02/, 2026-02-15 -> 2026/02/15/
+        prefix += params.date.replace(/-/g, '/') + '/';
+      }
 
-    // Generate recording ID encoding the timestamp
-    const now = new Date();
-    const recordingId = `upload-${now.getTime()}-${randomBytes(4).toString('hex')}`;
-    const gcsPath = buildGcsPath(now.toISOString(), recordingId, tenant);
-    const fullPath = `${gcsPath}${targetFile}`;
-
-    const file = bucket.file(fullPath);
-    const [url] = await file.getSignedUrl({
-      version: 'v4',
-      action: 'write',
-      expires: Date.now() + 60 * 60 * 1000, // 1 hour
-      contentType,
-    });
-
-    return jsonResult({
-      recording_id: recordingId,
-      upload_url: url,
-      gcs_path: fullPath,
-      target_filename: targetFile,
-      content_type: contentType,
-      expires_in: '1 hour',
-      instructions: `Upload with: curl -X PUT -H "Content-Type: ${contentType}" -T "${params.filename}" "${url}"`,
-      next_step: `After upload, call process_upload with recording_id="${recordingId}" to transcribe.`,
-    });
-  },
-);
-
-// ---------- Tool 6: process_upload ----------
-
-server.tool(
-  'process_upload',
-  'Process an uploaded recording: transcribe with Google STT v2, generate formatted transcript. This takes 5-15 minutes for long recordings.',
-  withTenant({
-    recording_id: z.string().describe('Recording ID from create_upload_url'),
-    language: z.string().default('en-US').describe('BCP-47 language code'),
-    min_speakers: z.number().default(2).describe('Minimum expected speakers'),
-    max_speakers: z.number().default(6).describe('Maximum expected speakers'),
-  }),
-  async (params) => {
-    const tenant = getTenant(params);
-
-    // Reconstruct GCS path from recording_id
-    // recording_id format: upload-{timestamp_ms}-{hex}
-    const match = params.recording_id.match(/^upload-(\d+)-([0-9a-f]+)$/);
-    if (!match) return textResult('Invalid recording_id format.');
-
-    const timestamp = new Date(parseInt(match[1]));
-    const gcsPath = buildGcsPath(timestamp.toISOString(), params.recording_id, tenant);
-
-    // Find the uploaded audio/video file
-    const [files] = await bucket.getFiles({ prefix: gcsPath });
-    const mediaFile = files.find(f =>
-      f.name.endsWith('audio.mp3') || f.name.endsWith('video.mp4'),
-    );
-    if (!mediaFile) {
-      return textResult(`No uploaded media file found at ${gcsPath}. Did you complete the upload?`);
-    }
-
-    // Check idempotency
-    const existingTxt = await readGcsText(`${gcsPath}transcript.txt`);
-    if (existingTxt) {
-      return textResult(`Already processed. Transcript preview:\n\n${existingTxt.slice(0, 1000)}`);
-    }
-
-    const bucketName = getGcsBucket();
-    const projectId = getGcpProject();
-    const gcsUri = `gs://${bucketName}/${mediaFile.name}`;
-    const outputGcsUri = `gs://${bucketName}/${gcsPath}stt-output/`;
-
-    // Run STT v2 BatchRecognize (blocks until complete)
-    let sttResponse;
-    try {
-      sttResponse = await batchRecognize({
-        gcsUri,
-        outputGcsUri,
-        projectId,
-        location: 'us-central1',
-        languageCode: params.language,
-        minSpeakers: params.min_speakers,
-        maxSpeakers: params.max_speakers,
+      // Use delimiter-based listing to get "directory" prefixes without scanning every file
+      const [, , apiResponse] = await bucket.getFiles({
+        prefix,
+        delimiter: '/',
+        autoPaginate: false,
       });
-    } catch (err) {
-      return textResult(`STT BatchRecognize failed: ${err.message}`);
-    }
 
-    // Find and download STT output file from GCS
-    const [outputFiles] = await bucket.getFiles({ prefix: `${gcsPath}stt-output/` });
-    const sttOutputFile = outputFiles.find(f => f.name.endsWith('.json'));
-    if (!sttOutputFile) {
-      return textResult('STT completed but no output JSON found.');
-    }
+      // apiResponse.prefixes contains subdirectory-like prefixes
+      let prefixes = apiResponse.prefixes || [];
 
-    const [sttBuffer] = await sttOutputFile.download();
-    const sttResults = JSON.parse(sttBuffer.toString());
+      // If we're at the recording level (4 path segments under tenant), return those
+      // Otherwise recurse into subdirectories
+      // Path structure: {tenant}/recordings/YYYY/MM/DD/HHmmss-{id}/
+      const depth = prefix.replace(/\/$/, '').split('/').length; // tenant/recordings = 2, +YYYY = 3, +MM = 4, +DD = 5
 
-    // Convert to Recall.ai format
-    const transcriptJson = convertSttToRecallFormat(sttResults);
-    if (transcriptJson.length === 0) {
-      return textResult('STT produced no transcribable content.');
-    }
+      if (depth < 5) {
+        // We're above the day level — list subdirectories
+        const dirs = prefixes.slice(0, params.limit).map(p => {
+          const relative = p.replace(`${tenant}/recordings/`, '').replace(/\/$/, '');
+          return relative;
+        });
+        return jsonResult({
+          level: depth <= 2 ? 'years' : depth === 3 ? 'months' : 'days',
+          prefix: prefix.replace(`${tenant}/recordings/`, ''),
+          items: dirs,
+          count: dirs.length,
+          total_available: prefixes.length,
+        });
+      }
 
-    // Save transcript.json
-    await bucket.file(`${gcsPath}transcript.json`).save(
-      JSON.stringify(transcriptJson, null, 2),
-      { contentType: 'application/json' },
-    );
+      // At day level — list actual recordings
+      const recordings = prefixes.slice(0, params.limit).map(p => {
+        const relative = p.replace(`${tenant}/recordings/`, '').replace(/\/$/, '');
+        return relative;
+      });
 
-    // Run existing formatting pipeline (Gemini title + summary -> transcript.txt)
-    const formatResult = await formatSingleTranscript({
-      gcsPath: gcsPath.replace(/\/$/, ''),
-      bucket,
-      geminiApiKey: getGeminiApiKey(),
-      geminiModelName: getGeminiModelName(),
-      gcsOnly: true,
-      logger: console,
-    });
+      return jsonResult({
+        level: 'recordings',
+        prefix: prefix.replace(`${tenant}/recordings/`, ''),
+        items: recordings,
+        count: recordings.length,
+        total_available: prefixes.length,
+      });
+    },
+  );
 
-    // Create metadata.json
-    const metadata = {
-      recording: {
-        id: params.recording_id,
-        started_at: timestamp.toISOString(),
-        created_at: new Date().toISOString(),
-      },
-      bot: null,
-      upload: {
-        source: 'mcp',
-        original_filename: mediaFile.name.split('/').pop(),
-        transcription: {
-          provider: 'google-stt-v2',
-          language: params.language,
-          min_speakers: params.min_speakers,
-          max_speakers: params.max_speakers,
+  // ---------- Tool 2: get_transcript ----------
+
+  server.tool(
+    'get_transcript',
+    'Get the formatted transcript (text with YAML frontmatter) for a recording. Returns transcript.txt content, falls back to raw transcript.json.',
+    withTenant({
+      recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      validatePath(params.recording_path);
+      const prefix = recordingPrefix(tenant, params.recording_path);
+
+      // Try transcript.txt first (formatted), fall back to transcript.json (raw)
+      const txt = await readGcsText(`${prefix}transcript.txt`);
+      if (txt) return textResult(txt);
+
+      const json = await readGcsJson(`${prefix}transcript.json`);
+      if (json) {
+        return textResult(
+          `[Raw transcript — no formatted version available]\n\n${JSON.stringify(json, null, 2).slice(0, 10000)}`,
+        );
+      }
+
+      return textResult('No transcript found for this recording.');
+    },
+  );
+
+  // ---------- Tool 3: get_metadata ----------
+
+  server.tool(
+    'get_metadata',
+    'Get metadata for a recording (meeting info, participants, duration, artifacts).',
+    withTenant({
+      recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      validatePath(params.recording_path);
+      const prefix = recordingPrefix(tenant, params.recording_path);
+
+      const metadata = await readGcsJson(`${prefix}metadata.json`);
+      if (!metadata) return textResult('No metadata found for this recording.');
+      return jsonResult(metadata);
+    },
+  );
+
+  // ---------- Tool 4: get_download_url ----------
+
+  server.tool(
+    'get_download_url',
+    'Get a temporary signed download URL for a recording file. URL expires in 15 minutes.',
+    withTenant({
+      recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
+      filename: z.enum(DOWNLOADABLE_FILES).describe('File to download'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      validatePath(params.recording_path);
+      const prefix = recordingPrefix(tenant, params.recording_path);
+      const filePath = `${prefix}${params.filename}`;
+
+      const file = bucket.file(filePath);
+      const [exists] = await file.exists();
+      if (!exists) return textResult(`File not found: ${params.filename}`);
+
+      const [url] = await file.getSignedUrl({
+        version: 'v4',
+        action: 'read',
+        expires: Date.now() + 15 * 60 * 1000,
+      });
+
+      return jsonResult({ url, filename: params.filename, expires_in: '15 minutes' });
+    },
+  );
+
+  // ---------- Tool 5: create_upload_url ----------
+
+  server.tool(
+    'create_upload_url',
+    'Create a signed upload URL for a meeting recording file. Returns a PUT URL (1-hour expiry) and a recording_id to use with process_upload.',
+    withTenant({
+      filename: z.string().describe('Original filename (e.g. standup-2026-02-16.mp3)'),
+      content_type: z.string().optional().describe('MIME type (auto-detected from extension if omitted)'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+
+      const ext = '.' + params.filename.split('.').pop().toLowerCase();
+      const targetFile = UPLOAD_EXTENSIONS[ext];
+      if (!targetFile) {
+        return textResult(`Unsupported file type: ${ext}. Supported: ${Object.keys(UPLOAD_EXTENSIONS).join(', ')}`);
+      }
+
+      const contentType = params.content_type || CONTENT_TYPES[ext] || 'application/octet-stream';
+
+      // Generate recording ID encoding the timestamp
+      const now = new Date();
+      const recordingId = `upload-${now.getTime()}-${randomBytes(4).toString('hex')}`;
+      const gcsPath = buildGcsPath(now.toISOString(), recordingId, tenant);
+      const fullPath = `${gcsPath}${targetFile}`;
+
+      const file = bucket.file(fullPath);
+      const [url] = await file.getSignedUrl({
+        version: 'v4',
+        action: 'write',
+        expires: Date.now() + 60 * 60 * 1000, // 1 hour
+        contentType,
+      });
+
+      return jsonResult({
+        recording_id: recordingId,
+        upload_url: url,
+        gcs_path: fullPath,
+        target_filename: targetFile,
+        content_type: contentType,
+        expires_in: '1 hour',
+        instructions: `Upload with: curl -X PUT -H "Content-Type: ${contentType}" -T "${params.filename}" "${url}"`,
+        next_step: `After upload, call process_upload with recording_id="${recordingId}" to transcribe.`,
+      });
+    },
+  );
+
+  // ---------- Tool 6: process_upload ----------
+
+  server.tool(
+    'process_upload',
+    'Process an uploaded recording: transcribe with Google STT v2, generate formatted transcript. This takes 5-15 minutes for long recordings.',
+    withTenant({
+      recording_id: z.string().describe('Recording ID from create_upload_url'),
+      language: z.string().default('en-US').describe('BCP-47 language code'),
+      min_speakers: z.number().default(2).describe('Minimum expected speakers'),
+      max_speakers: z.number().default(6).describe('Maximum expected speakers'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+
+      // Reconstruct GCS path from recording_id
+      // recording_id format: upload-{timestamp_ms}-{hex}
+      const match = params.recording_id.match(/^upload-(\d+)-([0-9a-f]+)$/);
+      if (!match) return textResult('Invalid recording_id format.');
+
+      const timestamp = new Date(parseInt(match[1]));
+      const gcsPath = buildGcsPath(timestamp.toISOString(), params.recording_id, tenant);
+
+      // Find the uploaded audio/video file
+      const [files] = await bucket.getFiles({ prefix: gcsPath });
+      const mediaFile = files.find(f =>
+        f.name.endsWith('audio.mp3') || f.name.endsWith('video.mp4'),
+      );
+      if (!mediaFile) {
+        return textResult(`No uploaded media file found at ${gcsPath}. Did you complete the upload?`);
+      }
+
+      // Check idempotency
+      const existingTxt = await readGcsText(`${gcsPath}transcript.txt`);
+      if (existingTxt) {
+        return textResult(`Already processed. Transcript preview:\n\n${existingTxt.slice(0, 1000)}`);
+      }
+
+      const bucketName = getGcsBucket();
+      const projectId = getGcpProject();
+      const gcsUri = `gs://${bucketName}/${mediaFile.name}`;
+      const outputGcsUri = `gs://${bucketName}/${gcsPath}stt-output/`;
+
+      // Run STT v2 BatchRecognize (blocks until complete)
+      let sttResponse;
+      try {
+        sttResponse = await batchRecognize({
+          gcsUri,
+          outputGcsUri,
+          projectId,
+          location: 'us-central1',
+          languageCode: params.language,
+          minSpeakers: params.min_speakers,
+          maxSpeakers: params.max_speakers,
+        });
+      } catch (err) {
+        return textResult(`STT BatchRecognize failed: ${err.message}`);
+      }
+
+      // Find and download STT output file from GCS
+      const [outputFiles] = await bucket.getFiles({ prefix: `${gcsPath}stt-output/` });
+      const sttOutputFile = outputFiles.find(f => f.name.endsWith('.json'));
+      if (!sttOutputFile) {
+        return textResult('STT completed but no output JSON found.');
+      }
+
+      const [sttBuffer] = await sttOutputFile.download();
+      const sttResults = JSON.parse(sttBuffer.toString());
+
+      // Convert to Recall.ai format
+      const transcriptJson = convertSttToRecallFormat(sttResults);
+      if (transcriptJson.length === 0) {
+        return textResult('STT produced no transcribable content.');
+      }
+
+      // Save transcript.json
+      await bucket.file(`${gcsPath}transcript.json`).save(
+        JSON.stringify(transcriptJson, null, 2),
+        { contentType: 'application/json' },
+      );
+
+      // Run existing formatting pipeline (Gemini title + summary -> transcript.txt)
+      const formatResult = await formatSingleTranscript({
+        gcsPath: gcsPath.replace(/\/$/, ''),
+        bucket,
+        geminiApiKey: getGeminiApiKey(),
+        geminiModelName: getGeminiModelName(),
+        gcsOnly: true,
+        logger: console,
+      });
+
+      // Create metadata.json
+      const metadata = {
+        recording: {
+          id: params.recording_id,
+          started_at: timestamp.toISOString(),
+          created_at: new Date().toISOString(),
         },
-      },
-      download_info: {
-        downloaded_at: new Date().toISOString(),
-        gcs_path: gcsPath,
-        artifacts: ['transcript.json', 'transcript.txt', mediaFile.name.split('/').pop()],
-      },
-    };
+        bot: null,
+        upload: {
+          source: 'mcp',
+          original_filename: mediaFile.name.split('/').pop(),
+          transcription: {
+            provider: 'google-stt-v2',
+            language: params.language,
+            min_speakers: params.min_speakers,
+            max_speakers: params.max_speakers,
+          },
+        },
+        download_info: {
+          downloaded_at: new Date().toISOString(),
+          gcs_path: gcsPath,
+          artifacts: ['transcript.json', 'transcript.txt', mediaFile.name.split('/').pop()],
+        },
+      };
 
-    await bucket.file(`${gcsPath}metadata.json`).save(
-      JSON.stringify(metadata, null, 2),
-      { contentType: 'application/json' },
-    );
+      await bucket.file(`${gcsPath}metadata.json`).save(
+        JSON.stringify(metadata, null, 2),
+        { contentType: 'application/json' },
+      );
 
-    // Return result
-    const transcript = await readGcsText(`${gcsPath}transcript.txt`);
-    return textResult(
-      `Transcription complete.\n\nSegments: ${transcriptJson.length}\nFormat: ${formatResult.success ? 'OK' : 'failed (' + formatResult.error + ')'}\n\nPreview:\n${(transcript || '').slice(0, 1500)}`,
-    );
-  },
-);
+      // Return result
+      const transcript = await readGcsText(`${gcsPath}transcript.txt`);
+      return textResult(
+        `Transcription complete.\n\nSegments: ${transcriptJson.length}\nFormat: ${formatResult.success ? 'OK' : 'failed (' + formatResult.error + ')'}\n\nPreview:\n${(transcript || '').slice(0, 1500)}`,
+      );
+    },
+  );
+
+  return server;
+}
 
 // ============================================================================
 // HTTP SERVER (Cloud Run mode)
 // ============================================================================
 
 async function startHttpServer() {
-  // Map of session ID -> transport
-  const transports = new Map();
+  // Map of session ID -> { transport, mcpServer }
+  const sessions = new Map();
 
   const httpServer = createServer(async (req, res) => {
     // Health check
     if (req.url === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', mode: 'http' }));
+      res.end(JSON.stringify({ status: 'ok', mode: 'http', sessions: sessions.size }));
       return;
     }
 
@@ -521,40 +531,57 @@ async function startHttpServer() {
         req.on('end', () => resolve(data));
       });
 
-      const parsed = JSON.parse(body);
+      let parsed;
+      try {
+        parsed = JSON.parse(body);
+      } catch {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: 'Parse error' }, id: null }));
+        return;
+      }
 
       // Check for existing session
       const sessionId = req.headers['mcp-session-id'];
 
-      if (sessionId && transports.has(sessionId)) {
+      if (sessionId && sessions.has(sessionId)) {
         // Existing session
-        const transport = transports.get(sessionId);
+        const { transport } = sessions.get(sessionId);
         await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res, parsed));
         return;
       }
 
-      // New session
+      // New session — fresh McpServer + transport
+      const mcpServer = createMcpServer();
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomUUID(),
         onsessioninitialized: (sid) => {
-          transports.set(sid, transport);
+          sessions.set(sid, { transport, mcpServer });
         },
       });
 
       transport.onclose = () => {
-        if (transport.sessionId) {
-          transports.delete(transport.sessionId);
+        const sid = transport.sessionId;
+        if (sid && sessions.has(sid)) {
+          sessions.get(sid).mcpServer.close().catch(() => {});
+          sessions.delete(sid);
         }
       };
 
-      await server.connect(transport);
+      try {
+        await mcpServer.connect(transport);
+      } catch (err) {
+        console.error('McpServer.connect() failed:', err.message);
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+        return;
+      }
       await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res, parsed));
 
     } else if (req.method === 'GET') {
       // SSE stream for existing session
       const sessionId = req.headers['mcp-session-id'];
-      if (sessionId && transports.has(sessionId)) {
-        const transport = transports.get(sessionId);
+      if (sessionId && sessions.has(sessionId)) {
+        const { transport } = sessions.get(sessionId);
         await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res));
       } else {
         res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -564,10 +591,11 @@ async function startHttpServer() {
     } else if (req.method === 'DELETE') {
       // Session termination
       const sessionId = req.headers['mcp-session-id'];
-      if (sessionId && transports.has(sessionId)) {
-        const transport = transports.get(sessionId);
+      if (sessionId && sessions.has(sessionId)) {
+        const { transport, mcpServer } = sessions.get(sessionId);
         await transport.close();
-        transports.delete(sessionId);
+        await mcpServer.close().catch(() => {});
+        sessions.delete(sessionId);
         res.writeHead(200);
         res.end();
       } else {
@@ -592,6 +620,7 @@ async function startHttpServer() {
 // ============================================================================
 
 async function startStdioServer() {
+  const server = createMcpServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error('MCP server (stdio mode) running');

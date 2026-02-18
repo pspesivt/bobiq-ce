@@ -156,10 +156,59 @@ if [[ -n "$API_KEY" ]]; then
     check "list_recordings executes" "$( [[ -n "$LIST_BODY" ]] && echo true || echo false )"
     check "list_recordings returns content" "$( contains "$LIST_BODY" "content" && echo true || echo false )"
 
-    # Clean up session
+    # Clean up session 1
     curl -s -X DELETE "${URL}/mcp" \
       -H "Authorization: Bearer ${API_KEY}" \
       -H "Mcp-Session-Id: ${SESSION_ID}" >/dev/null 2>&1 || true
+
+    # ── Test: Second session on same instance (was the bug) ──
+    echo ""
+    echo "--- Multi-Session (regression test) ---"
+
+    TMPHEADERS2=$(mktemp)
+    INIT2_BODY=$(curl -s -D "$TMPHEADERS2" \
+      -X POST "${URL}/mcp" \
+      -H "Content-Type: application/json" \
+      -H "Accept: application/json, text/event-stream" \
+      -H "Authorization: Bearer ${API_KEY}" \
+      -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"verify-mcp-s2","version":"1.0.0"}}}' 2>/dev/null || true)
+    INIT2_HEADERS=$(cat "$TMPHEADERS2" 2>/dev/null || true)
+    rm -f "$TMPHEADERS2"
+
+    INIT2_STATUS=$(echo "$INIT2_HEADERS" | head -1 | tr -d '\r')
+    SESSION2_ID=$(echo "$INIT2_HEADERS" | tr -d '\r' | grep -i '^mcp-session-id:' | head -1 | sed 's/^[^:]*: *//')
+
+    check "2nd session initialize returns 200" "$( contains "$INIT2_STATUS" "200" && echo true || echo false )"
+    check "2nd session gets unique session ID" "$( [[ -n "$SESSION2_ID" ]] && [[ "$SESSION2_ID" != "$SESSION_ID" ]] && echo true || echo false )"
+
+    # Verify 2nd session can list tools
+    if [[ -n "$SESSION2_ID" ]]; then
+      TOOLS2_BODY=$(curl -s \
+        -X POST "${URL}/mcp" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/json, text/event-stream" \
+        -H "Authorization: Bearer ${API_KEY}" \
+        -H "Mcp-Session-Id: ${SESSION2_ID}" \
+        -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' 2>/dev/null || true)
+
+      check "2nd session tools/list works" "$( contains "$TOOLS2_BODY" "list_recordings" && echo true || echo false )"
+
+      # Verify 2nd session can execute a tool
+      LIST2_BODY=$(curl -s \
+        -X POST "${URL}/mcp" \
+        -H "Content-Type: application/json" \
+        -H "Accept: application/json, text/event-stream" \
+        -H "Authorization: Bearer ${API_KEY}" \
+        -H "Mcp-Session-Id: ${SESSION2_ID}" \
+        -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_recordings","arguments":{"limit":3}}}' 2>/dev/null || true)
+
+      check "2nd session list_recordings executes" "$( contains "$LIST2_BODY" "content" && echo true || echo false )"
+
+      # Clean up session 2
+      curl -s -X DELETE "${URL}/mcp" \
+        -H "Authorization: Bearer ${API_KEY}" \
+        -H "Mcp-Session-Id: ${SESSION2_ID}" >/dev/null 2>&1 || true
+    fi
   fi
 else
   echo ""
