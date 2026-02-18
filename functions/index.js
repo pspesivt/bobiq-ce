@@ -599,6 +599,110 @@ function createLogger(prefix) {
 }
 
 // ============================================================================
+// GCS-TRIGGERED NOTES GENERATOR
+// ============================================================================
+
+/**
+ * Eventarc Cloud Function: generates meeting notes when transcript.txt is written.
+ *
+ * Trigger: GCS object.finalize on the bucket.
+ * Guards: only fires for {tenant}/recordings/{path}/transcript.txt.
+ *
+ * Generates distilled notes (always) + tenant-configured additional protocols.
+ * Each protocol is try/caught independently — one failure doesn't block others.
+ * Fire-and-forget: completely decoupled from the transcript pipeline.
+ */
+
+let notesModule;
+async function loadNotesModule() {
+  if (notesModule) return notesModule;
+  notesModule = await import('../src/mcp/notes.mjs');
+  return notesModule;
+}
+
+async function generateNotesOnTranscript(cloudEvent) {
+  const logger = createLogger('notes-trigger');
+  const data = cloudEvent.data;
+  const objectName = data.name;
+
+  // Guard: only process transcript.txt files inside recordings/
+  const match = objectName.match(/^([^/]+)\/recordings\/(.+)\/transcript\.txt$/);
+  if (!match) {
+    return;
+  }
+
+  const tenant = match[1];
+  const recordingPath = match[2];
+  logger.info(`Triggered for tenant=${tenant} path=${recordingPath}`);
+
+  // Load config + notes module
+  loadModules();
+  const config = getConfig();
+  const geminiApiKey = config.geminiApiKey;
+
+  if (!geminiApiKey) {
+    logger.error('GEMINI_API_KEY not configured, skipping notes generation');
+    return;
+  }
+
+  const storage = new Storage();
+  const bucketName = data.bucket || config.gcsBucketName;
+  const bucket = storage.bucket(bucketName);
+
+  // Helper: read text file from GCS (returns null if not found)
+  const readGcsText = async (path) => {
+    try {
+      const [content] = await bucket.file(path).download();
+      return content.toString('utf-8');
+    } catch (err) {
+      if (err.code === 404) return null;
+      throw err;
+    }
+  };
+
+  // Get tenant auto-notes config
+  const protocols = configUtils.getAutoNotes(tenant);
+  logger.info(`Protocols to generate: ${protocols.join(', ')}`);
+
+  // Load notes module (ESM dynamic import from CJS)
+  const { generateNotes } = await loadNotesModule();
+
+  let generated = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  for (const protocol of protocols) {
+    try {
+      logger.info(`Generating ${protocol}...`);
+      const result = await generateNotes({
+        bucket,
+        tenant,
+        recordingPath,
+        geminiApiKey,
+        protocol,
+        readGcsText,
+      });
+
+      if (result.error) {
+        logger.error(`${protocol} failed: ${result.error}`);
+        failed++;
+      } else if (result.skipped) {
+        logger.info(`${protocol} skipped (already exists)`);
+        skipped++;
+      } else {
+        logger.info(`${protocol} generated successfully`);
+        generated++;
+      }
+    } catch (err) {
+      logger.error(`${protocol} threw: ${err.message}`);
+      failed++;
+    }
+  }
+
+  logger.info(`Done: generated=${generated} skipped=${skipped} failed=${failed}`);
+}
+
+// ============================================================================
 // EXPORTS
 // ============================================================================
 
@@ -606,4 +710,5 @@ module.exports = {
   handleRecallWebhook,
   handleCalendarOAuth,
   processNewRecordings,
+  generateNotesOnTranscript,
 };
