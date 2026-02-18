@@ -147,7 +147,7 @@ with open('$TENANTS_FILE') as f:
 if '$SLUG' in tenants:
     print('Warning: tenant \"$SLUG\" already in tenants.json, updating bot_name')
 
-tenants['$SLUG'] = {'bot_name': '$BOT_NAME'}
+tenants['$SLUG'] = {'bot_name': '$BOT_NAME', 'auto_notes': ['detailed-notes', 'executive-summary']}
 
 with open('$TENANTS_FILE', 'w') as f:
     json.dump(tenants, f, indent=2, ensure_ascii=False)

@@ -1,8 +1,10 @@
 {
   "myco": {
-    "bot_name": "Atlas"
+    "bot_name": "Atlas",
+    "auto_notes": ["detailed-notes", "executive-summary"]
   },
   "globex": {
-    "bot_name": "Beacon"
+    "bot_name": "Beacon",
+    "auto_notes": ["detailed-notes", "executive-summary"]
   }
 }
