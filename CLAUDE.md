@@ -8,7 +8,7 @@ Meeting recording bot platform: CLI + Cloud Functions + MCP server. Multi-tenant
 src/
   index.js                 CLI entrypoint (CJS)
   mcp/
-    server.mjs             MCP server — 10 tools, dual stdio/http transport (ESM)
+    server.mjs             MCP server — 11 tools, dual stdio/http transport (ESM)
     notes.mjs              Notes generation pipeline — shared by MCP + CLI (ESM)
     stt.mjs                Google STT v2 BatchRecognize (ESM)
     protocols.mjs          Protocol loader + template renderer (ESM)
@@ -49,6 +49,7 @@ CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs`
 | 8 | `list_knowledge_base` | List tenant KB documents |
 | 9 | `add_knowledge_base_doc` | Add/update KB document |
 | 10 | `remove_knowledge_base_doc` | Remove KB document |
+| 11 | `import_recording` | Import meeting with pre-existing transcript |
 
 ## GCS Storage Layout
 

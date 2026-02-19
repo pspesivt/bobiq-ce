@@ -886,6 +886,7 @@ module.exports = {
   backfillTranscripts,
   slugify,
   generateFilename,
+  generateMetadata,
   parseMeetingPlatform,
   formatTimestamp,
   formatDuration,

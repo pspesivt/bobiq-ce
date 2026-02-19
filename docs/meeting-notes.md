@@ -72,6 +72,39 @@ Generate meeting notes using a specified protocol.
 generate_notes(recording_path: "2026/02/15/140000-abc123", protocol: "detailed-notes")
 ```
 
+### `import_recording`
+
+Import a meeting with a pre-existing transcript from external tools (Zoom, Otter.ai, Fireflies, etc.).
+
+**Parameters:**
+- `transcript` (required): Pre-formatted transcript text with speaker labels
+- `date` (optional): Meeting date ISO 8601. Controls GCS folder path. Defaults to now.
+- `title` (optional): Meeting title (auto-generated via Gemini if omitted)
+- `summary` (optional): Meeting summary (auto-generated via Gemini if omitted)
+- `participants` (optional): Array of participant names
+- `meeting_url` (optional): Original meeting URL
+- `source` (optional): Import source identifier (e.g. "zoom-export", "otter.ai")
+- `duration` (optional): Duration string (e.g. "45 min")
+- `language` (optional, default: "en-US"): BCP-47 language code
+- `media_filename` (optional): Original media filename to get a signed upload URL
+
+**Behavior:**
+- Creates recording folder at the meeting date path
+- Generates `transcript.txt` with YAML frontmatter + `metadata.json`
+- If `media_filename` provided, returns signed upload URL for media in the same folder
+- Triggers `generateNotesOnTranscript` Cloud Function automatically
+- Idempotent: skips if `transcript.txt` already exists at path
+
+**Example:**
+```
+import_recording(
+  transcript: "Alice: Let's discuss Q1 goals...\n\nBeacon: I think we should...",
+  date: "2025-12-15T14:00:00Z",
+  participants: ["Alice", "Beacon"],
+  source: "zoom-export"
+)
+```
+
 ### `list_knowledge_base`
 
 List all knowledge base documents for the tenant.
