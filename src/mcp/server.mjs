@@ -632,7 +632,15 @@ async function startHttpServer() {
     }
 
     // Authenticate
-    const authInfo = await authenticateRequest(req);
+    let authInfo;
+    try {
+      authInfo = await authenticateRequest(req);
+    } catch (err) {
+      console.error('Auth failed:', err?.message || err);
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Authentication service unavailable' }));
+      return;
+    }
     if (!authInfo) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Invalid or missing API key' }));
@@ -641,12 +649,30 @@ async function startHttpServer() {
 
     // Handle based on method
     if (req.method === 'POST') {
-      // Read body
-      const body = await new Promise((resolve) => {
-        let data = '';
-        req.on('data', (chunk) => data += chunk);
-        req.on('end', () => resolve(data));
-      });
+      // Read body (with size limit)
+      let body;
+      try {
+        body = await new Promise((resolve, reject) => {
+          let data = '';
+          const MAX_BODY = 1024 * 1024; // 1MB
+          req.on('data', (chunk) => {
+            data += chunk;
+            if (data.length > MAX_BODY) {
+              req.destroy();
+              reject(new Error('Body too large'));
+            }
+          });
+          req.on('end', () => resolve(data));
+          req.on('error', reject);
+        });
+      } catch (err) {
+        const code = err.message === 'Body too large' ? 413 : 400;
+        if (!res.headersSent) {
+          res.writeHead(code, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32700, message: err.message }, id: null }));
+        }
+        return;
+      }
 
       let parsed;
       try {
@@ -663,7 +689,15 @@ async function startHttpServer() {
       if (sessionId && sessions.has(sessionId)) {
         // Existing session
         const { transport } = sessions.get(sessionId);
-        await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res, parsed));
+        try {
+          await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res, parsed));
+        } catch (err) {
+          console.error('transport.handleRequest failed (existing session):', err?.message || err);
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+          }
+        }
         return;
       }
 
@@ -692,14 +726,30 @@ async function startHttpServer() {
         res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
         return;
       }
-      await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res, parsed));
+      try {
+        await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res, parsed));
+      } catch (err) {
+        console.error('transport.handleRequest failed (new session):', err?.message || err);
+        if (!res.headersSent) {
+          res.writeHead(500, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+        }
+      }
 
     } else if (req.method === 'GET') {
       // SSE stream for existing session
       const sessionId = req.headers['mcp-session-id'];
       if (sessionId && sessions.has(sessionId)) {
         const { transport } = sessions.get(sessionId);
-        await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res));
+        try {
+          await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res));
+        } catch (err) {
+          console.error('transport.handleRequest failed (SSE):', err?.message || err);
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+          }
+        }
       } else {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'No session. Send POST first.' }));
@@ -746,6 +796,13 @@ async function startStdioServer() {
 // ============================================================================
 // BOOTSTRAP
 // ============================================================================
+
+// Safety net: prevent unhandled rejections from crashing the process.
+// Log message only (not the full error object) to avoid serialization
+// stack overflow on circular .cause chains from MCP SDK errors.
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled rejection:', reason instanceof Error ? reason.message : String(reason));
+});
 
 if (MODE === 'http') {
   startHttpServer().catch(err => {
