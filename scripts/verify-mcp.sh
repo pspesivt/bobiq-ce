@@ -182,12 +182,12 @@ if [[ -n "$API_KEY" ]]; then
     -H "Authorization: Bearer ${API_KEY}")
   check "DELETE /mcp without session returns 400" "$( [[ "$DELETE_NO_SESSION" == "400" ]] && echo true || echo false )"
 
-  # GET /mcp with fake session -> 400
+  # GET /mcp with fake session -> 404 (stale session, client should re-init)
   GET_FAKE_SESSION=$(http_code "${URL}/mcp" \
     -H "Accept: text/event-stream" \
     -H "Authorization: Bearer ${API_KEY}" \
     -H "Mcp-Session-Id: fake-session-id-that-does-not-exist")
-  check "GET /mcp with unknown session returns 400" "$( [[ "$GET_FAKE_SESSION" == "400" ]] && echo true || echo false )"
+  check "GET /mcp with unknown session returns 404" "$( [[ "$GET_FAKE_SESSION" == "404" ]] && echo true || echo false )"
 
   # DELETE /mcp with fake session -> 400
   DELETE_FAKE_SESSION=$(http_code -X DELETE "${URL}/mcp" \
@@ -313,25 +313,19 @@ except:
       -H "Mcp-Session-Id: ${MAIN_SESSION}")
     check "DELETE session returns 200" "$( [[ "$DELETE_CODE" == "200" ]] && echo true || echo false )"
 
-    # Attempt to use deleted session -> should fail
-    DEAD_SESSION_CODE=$(http_code -X POST "${URL}/mcp" \
-      -H "Content-Type: application/json" \
-      -H "Accept: application/json, text/event-stream" \
-      -H "Authorization: Bearer ${API_KEY}" \
-      -H "Mcp-Session-Id: ${MAIN_SESSION}" \
-      -d '{"jsonrpc":"2.0","id":99,"method":"tools/list","params":{}}')
-    # After delete, using old session ID should create a new session (initialize required)
-    # or return an error — either way it shouldn't return 200 with tools
-    DEAD_SESSION_BODY=$(http_body -X POST "${URL}/mcp" \
-      -H "Content-Type: application/json" \
-      -H "Accept: application/json, text/event-stream" \
-      -H "Authorization: Bearer ${API_KEY}" \
-      -H "Mcp-Session-Id: ${MAIN_SESSION}" \
-      -d '{"jsonrpc":"2.0","id":99,"method":"tools/list","params":{}}')
-    # Deleted session should NOT return a valid tools list
-    check "Deleted session cannot list tools" "$(
-      ! contains "$DEAD_SESSION_BODY" "list_recordings" && echo true || echo false
+    # Attempt to use deleted session -> auto-recovery should kick in
+    DEAD_SESSION_BODY=$(mcp_post "${MAIN_SESSION}" \
+      '{"jsonrpc":"2.0","id":99,"method":"tools/list","params":{}}')
+    # Auto-recovery: server creates a new session with the same ID and processes
+    # the request transparently. The client never sees the session was lost.
+    check "Deleted session auto-recovers and lists tools" "$(
+      contains "$DEAD_SESSION_BODY" "list_recordings" && echo true || echo false
     )"
+
+    # Clean up the auto-recovered session
+    curl -s -X DELETE "${URL}/mcp" \
+      -H "Authorization: Bearer ${API_KEY}" \
+      -H "Mcp-Session-Id: ${MAIN_SESSION}" >/dev/null 2>&1 || true
 
     # ── 11. Multi-Session (regression test) ───────────────
     echo ""
