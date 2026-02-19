@@ -800,6 +800,36 @@ function createMcpServer() {
 // HTTP SERVER (Cloud Run mode)
 // ============================================================================
 
+/**
+ * Create a new McpServer + StreamableHTTPServerTransport pair.
+ * Used for both fresh sessions (no sessionId → generates UUID) and
+ * recovered sessions (sessionId provided → reuses the same ID).
+ *
+ * @param {Map} sessions - The in-memory session map
+ * @param {string} [sessionId] - Existing session ID to recover, or undefined for new
+ * @returns {{ transport: StreamableHTTPServerTransport, mcpServer: McpServer }}
+ */
+function createSession(sessions, sessionId) {
+  const mcpServer = createMcpServer();
+  const sid = sessionId || randomUUID();
+  const transport = new StreamableHTTPServerTransport({
+    sessionIdGenerator: () => sid,
+    onsessioninitialized: (id) => {
+      sessions.set(id, { transport, mcpServer });
+    },
+  });
+
+  transport.onclose = () => {
+    const id = transport.sessionId;
+    if (id && sessions.has(id)) {
+      sessions.get(id).mcpServer.close().catch(() => {});
+      sessions.delete(id);
+    }
+  };
+
+  return { transport, mcpServer };
+}
+
 async function startHttpServer() {
   // Map of session ID -> { transport, mcpServer }
   const sessions = new Map();
@@ -889,38 +919,65 @@ async function startHttpServer() {
         return;
       }
 
-      // New session — fresh McpServer + transport
-      const mcpServer = createMcpServer();
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-        onsessioninitialized: (sid) => {
-          sessions.set(sid, { transport, mcpServer });
-        },
-      });
-
-      transport.onclose = () => {
-        const sid = transport.sessionId;
-        if (sid && sessions.has(sid)) {
-          sessions.get(sid).mcpServer.close().catch(() => {});
-          sessions.delete(sid);
-        }
-      };
-
-      try {
+      // Client sent a session ID we don't recognize — session lost due to
+      // container restart, transport error, timeout, etc. Auto-recover by
+      // creating a new session with the same ID so the client continues
+      // transparently without re-initializing.
+      if (sessionId) {
+        console.warn(`Session ${sessionId} not found — auto-recovering`);
+        const { transport, mcpServer } = createSession(sessions, sessionId);
         await mcpServer.connect(transport);
-      } catch (err) {
-        console.error('McpServer.connect() failed:', err.message);
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+
+        // Bypass the MCP initialization handshake on the inner transport.
+        // The inner _initialized flag gates validateSession() — without this,
+        // the transport rejects non-initialize requests with -32000.
+        // The Protocol/Server class has no separate init gate for tool calls;
+        // routing works as long as handlers are registered via createMcpServer().
+        //
+        // SDK: @modelcontextprotocol/sdk (version pinned in package-lock.json)
+        //   StreamableHTTPServerTransport._webStandardTransport
+        //     → WebStandardStreamableHTTPServerTransport._initialized (boolean)
+        //     → WebStandardStreamableHTTPServerTransport.sessionId (string)
+        const inner = transport._webStandardTransport;
+        inner._initialized = true;
+        inner.sessionId = sessionId;
+
+        // Store recovered session (onsessioninitialized won't fire since
+        // we bypassed the normal init flow).
+        sessions.set(sessionId, { transport, mcpServer });
+
+        try {
+          await tenantCtx.run(authInfo.tenant, () =>
+            transport.handleRequest(req, res, parsed));
+        } catch (err) {
+          console.error('transport.handleRequest failed (recovered session):', err?.message || err);
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+          }
+        }
         return;
       }
-      try {
-        await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res, parsed));
-      } catch (err) {
-        console.error('transport.handleRequest failed (new session):', err?.message || err);
-        if (!res.headersSent) {
+
+      // New session — fresh McpServer + transport
+      {
+        const { transport, mcpServer } = createSession(sessions);
+        try {
+          await mcpServer.connect(transport);
+        } catch (err) {
+          console.error('McpServer.connect() failed:', err.message);
           res.writeHead(500, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+          return;
+        }
+        try {
+          await tenantCtx.run(authInfo.tenant, () => transport.handleRequest(req, res, parsed));
+        } catch (err) {
+          console.error('transport.handleRequest failed (new session):', err?.message || err);
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
+          }
         }
       }
 
@@ -938,6 +995,16 @@ async function startHttpServer() {
             res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32603, message: 'Internal error' }, id: null }));
           }
         }
+      } else if (sessionId) {
+        // Stale session on GET/SSE — return 404 so client re-connects.
+        // (Auto-recovery only applies to POST; SSE streams get re-established
+        // naturally after the client's next POST auto-recovers the session.)
+        res.writeHead(404, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          jsonrpc: '2.0',
+          error: { code: -32001, message: 'Session not found' },
+          id: null,
+        }));
       } else {
         res.writeHead(400, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'No session. Send POST first.' }));
