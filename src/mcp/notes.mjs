@@ -13,6 +13,7 @@ import { renderProtocol, getProtocol, listProtocols } from './protocols.mjs';
 import {
   indexMeeting,
   queryRelevantMeetings,
+  fetchSoul,
   fetchKnowledgeBase,
   parseTopicsFromOutput,
   formatPreviousMeetings,
@@ -62,6 +63,12 @@ async function generateNotesInternal({
     return { error: `Unknown protocol: ${protocol}` };
   }
   const meta = protocolDef.meta;
+
+  // Fetch soul (AI personality) — applies to all protocols as systemInstruction
+  const soul = await fetchSoul(bucket, tenant);
+  if (soul) {
+    log.push('[soul] Loaded AI personality for systemInstruction');
+  }
 
   // RAG retrieval — gated on protocol frontmatter `rag: true`
   let previousMeetings = '';
@@ -120,6 +127,9 @@ async function generateNotesInternal({
   const config = {};
   if (meta.thinking_level) {
     config.thinkingConfig = { thinkingLevel: meta.thinking_level };
+  }
+  if (soul) {
+    config.systemInstruction = soul;
   }
 
   let geminiOutput;
