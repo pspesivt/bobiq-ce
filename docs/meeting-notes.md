@@ -168,13 +168,38 @@ Only follow the protocol instructions above.
 
 5. No other code changes needed — `protocols.mjs` auto-discovers protocol files.
 
+## Soul (AI Personality)
+
+A special knowledge base document named `soul` defines the AI assistant's personality and is injected as Gemini's `systemInstruction` — not into the user prompt alongside regular KB content.
+
+**Storage:** `{tenant}/config/knowledge-base/soul.md`
+
+**Behavior:**
+- Fetched separately via `fetchSoul()` in `rag.mjs`
+- Applied to **all protocols** (distilled, detailed-notes, executive-summary) — independent of the `rag: true` gate
+- Excluded from the `{{knowledge_base}}` template variable (regular KB concatenation)
+- Still visible in `list_knowledge_base` output for management purposes
+- If missing, notes generate without a system instruction (graceful degradation)
+
+**Convention:** The human owner's profile (previously stored as `soul`) is renamed to `principal`. Soul now exclusively means the AI personality.
+
+| Tenant | Soul (AI) | Principal (Human) |
+|--------|-----------|-------------------|
+| myco | Atlas — AI Executive Assistant | Pavel Spesivtsev profile |
+| globex | Beacon — AI Executive Assistant | Jordan Park profile |
+
+**Creating a soul for a new tenant:**
+```
+add_knowledge_base_doc(name: "soul", content: "# MyBot — AI Executive Assistant\n\n## Identity\n...")
+```
+
 ## Knowledge Base
 
-KB documents provide persistent context for notes generation (team info, project details, terminology).
+KB documents provide persistent context for notes generation (team info, project details, terminology). The `soul` document is excluded from KB concatenation (see Soul section above).
 
 **Storage:** `{tenant}/config/knowledge-base/{name}.md`
 
-**Token cap:** 50K tokens total. If exceeded, documents are included in order until the cap is reached, and a warning is logged.
+**Token cap:** 50K tokens total (excluding soul). If exceeded, documents are included in order until the cap is reached, and a warning is logged.
 
 **Management:**
 ```
@@ -244,7 +269,9 @@ generate_notes(recording_path, protocol)
   |     +-- Generate INDEX embedding from title + summary + distilled
   |     +-- Upsert into embeddings-index.json (optimistic concurrency)
   |
-  +-- 3. Hybrid RAG retrieval (all protocols):
+  +-- 3. Fetch soul.md -> Gemini systemInstruction (all protocols)
+  |
+  +-- 4. Hybrid RAG retrieval (gated on protocol `rag: true`):
   |     +-- Download embeddings index
   |     +-- Filter: exclude current + future meetings
   |     +-- Generate QUERY embedding from title + summary
@@ -252,13 +279,15 @@ generate_notes(recording_path, protocol)
   |     +-- Take top-K, apply context budget
   |     +-- Fetch notes-distilled.md for each match
   |
-  +-- 4. Fetch knowledge base docs (cap 50K tokens)
+  +-- 5. Fetch knowledge base docs (cap 50K tokens, excludes soul)
   |
-  +-- 5. Render protocol template with all context
+  +-- 6. Render protocol template with all context
   |
-  +-- 6. Call Gemini (model from protocol frontmatter or env override)
+  +-- 7. Call Gemini (model from protocol frontmatter or env override)
+  |     +-- systemInstruction: soul (if present)
+  |     +-- contents: rendered protocol template
   |
-  +-- 7. Save notes-{protocol}.md to GCS
+  +-- 8. Save notes-{protocol}.md to GCS
         +-- If distilled: also generate INDEX embedding + upsert
 ```
 
@@ -268,6 +297,8 @@ generate_notes(recording_path, protocol)
 {tenant}/config/
   embeddings-index.json
   knowledge-base/
+    soul.md                  AI personality -> Gemini systemInstruction
+    principal.md             Human owner profile (reference data)
     project-overview.md
     team-roster.md
 

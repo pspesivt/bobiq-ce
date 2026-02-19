@@ -59,7 +59,10 @@ config/
 {tenant}/
   config/
     embeddings-index.json              Hybrid RAG embeddings index
-    knowledge-base/*.md                Per-tenant knowledge base documents
+    knowledge-base/
+      soul.md                          AI personality (-> Gemini systemInstruction)
+      principal.md                     Human owner profile (reference data)
+      *.md                             Other KB documents
     mcp-api-keys.json                  API keys for HTTP mode auth
   recordings/YYYY/MM/DD/HHmmss-{id}/
     video.mp4, audio.mp3

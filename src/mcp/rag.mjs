@@ -376,12 +376,36 @@ async function removeMeeting(bucket, tenant, path) {
 }
 
 // ---------------------------------------------------------------------------
+// Soul: special KB document injected as system instruction
+// ---------------------------------------------------------------------------
+
+/**
+ * Fetch the soul document for a tenant (if it exists).
+ * Soul is a special KB document injected as Gemini systemInstruction,
+ * separate from regular knowledge base content.
+ *
+ * @param {Bucket} bucket
+ * @param {string} tenant
+ * @returns {Promise<string|null>}
+ */
+async function fetchSoul(bucket, tenant) {
+  const filePath = `${tenant}/config/knowledge-base/soul.md`;
+  try {
+    const [content] = await bucket.file(filePath).download();
+    return content.toString();
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Knowledge Base CRUD
 // ---------------------------------------------------------------------------
 
 /**
  * Fetch all knowledge base documents for a tenant.
  * Cap at KB_TOKEN_CAP tokens. Returns concatenated content + warning if exceeded.
+ * Excludes soul.md (handled separately via fetchSoul).
  *
  * @param {Bucket} bucket
  * @param {string} tenant
@@ -397,7 +421,9 @@ async function fetchKnowledgeBase(bucket, tenant) {
     return { content: '', docs: [] };
   }
 
-  const mdFiles = files.filter(f => f.name.endsWith('.md'));
+  const mdFiles = files
+    .filter(f => f.name.endsWith('.md'))
+    .sort((a, b) => a.name.localeCompare(b.name));
   if (mdFiles.length === 0) return { content: '', docs: [] };
 
   const docs = [];
@@ -407,6 +433,7 @@ async function fetchKnowledgeBase(bucket, tenant) {
 
   for (const file of mdFiles) {
     const name = file.name.replace(prefix, '').replace('.md', '');
+    if (name === 'soul') continue; // Handled separately via fetchSoul()
     try {
       const [content] = await file.download();
       const text = content.toString();
@@ -433,14 +460,36 @@ async function fetchKnowledgeBase(bucket, tenant) {
 }
 
 /**
- * List all knowledge base documents for a tenant.
+ * List all knowledge base documents for a tenant (including soul).
+ * Unlike fetchKnowledgeBase(), this returns ALL documents for management purposes.
  *
  * @param {Bucket} bucket
  * @param {string} tenant
  * @returns {Promise<Array<{name: string, content: string}>>}
  */
 async function listKnowledgeBase(bucket, tenant) {
-  const { docs } = await fetchKnowledgeBase(bucket, tenant);
+  const prefix = `${tenant}/config/knowledge-base/`;
+
+  let files;
+  try {
+    [files] = await bucket.getFiles({ prefix });
+  } catch {
+    return [];
+  }
+
+  const mdFiles = files.filter(f => f.name.endsWith('.md'));
+  const docs = [];
+
+  for (const file of mdFiles) {
+    const name = file.name.replace(prefix, '').replace('.md', '');
+    try {
+      const [content] = await file.download();
+      docs.push({ name, content: content.toString() });
+    } catch {
+      // Skip unreadable files
+    }
+  }
+
   return docs;
 }
 
@@ -564,6 +613,7 @@ export {
   indexMeeting,
   queryRelevantMeetings,
   removeMeeting,
+  fetchSoul,
   fetchKnowledgeBase,
   listKnowledgeBase,
   addKnowledgeBaseDoc,
