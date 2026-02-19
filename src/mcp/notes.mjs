@@ -54,6 +54,7 @@ async function generateNotesInternal({
   const meetingType = fm.type || '';
   const participants = fm.participants || [];
   const summary = fm.summary || '';
+  const languages = fm.languages || [];
 
   // Get protocol definition
   const protocolDef = getProtocol(protocol);
@@ -104,6 +105,7 @@ async function generateNotesInternal({
     knowledge_base: kbContent,
     previous_meetings: previousMeetings,
     context: context || '',
+    languages: languages.join(', '),
   };
 
   const rendered = renderProtocol(protocol, templateVars);
@@ -161,6 +163,7 @@ async function generateNotesInternal({
     `date: ${meetingDate}`,
     duration ? `duration: ${duration}` : null,
     meetingType ? `type: ${meetingType}` : null,
+    ...(languages.length > 0 ? ['languages:', ...languages.map(l => `  - ${l}`)] : []),
     participants.length > 0 ? 'participants:' : null,
     ...participants.map(p => `  - ${p}`),
     `protocol: ${protocol}`,
@@ -238,6 +241,7 @@ async function generateNotes({
   const duration = fm.duration || '';
   const participants = fm.participants || [];
   const summary = fm.summary || '';
+  const languages = fm.languages || [];
 
   // PREREQUISITE: if protocol != "distilled", ensure distilled notes exist
   let distilledNotes = null;
@@ -281,6 +285,7 @@ async function generateNotes({
       summary,
       participants,
       topics,
+      languages,
       distilledNotes,
     }, geminiApiKey);
 
@@ -304,6 +309,7 @@ async function generateNotes({
         summary,
         participants,
         topics: topicResult.topics,
+        languages,
         distilledNotes: existingNotes,
       }, geminiApiKey);
 
@@ -345,6 +351,7 @@ async function generateNotes({
       summary,
       participants,
       topics: result.topics || [],
+      languages,
       distilledNotes: result.notes,
     }, geminiApiKey);
 

@@ -142,6 +142,7 @@ async function indexMeeting(bucket, tenant, entry, apiKey) {
     summary: entry.summary,
     participants: entry.participants,
     topics: entry.topics,
+    languages: entry.languages || [],
     embedding,
   };
 
