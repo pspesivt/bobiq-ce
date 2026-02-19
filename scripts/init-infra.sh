@@ -319,6 +319,24 @@ echo -e " ${GREEN}✓${NC}"
 echo ""
 
 # ──────────────────────────────────────────────
+# Step 8: Seed tenants.json to GCS (if not present)
+# ──────────────────────────────────────────────
+echo "--- Seed config/tenants.json ---"
+if gcloud storage cat "gs://$GCS_BUCKET_NAME/config/tenants.json" &>/dev/null; then
+  echo -e "  ${GREEN}✓${NC} config/tenants.json already exists in GCS"
+else
+  SEED_FILE="$PROJECT_ROOT/assets/tenants.json"
+  if [[ -f "$SEED_FILE" ]]; then
+    echo -n "  Uploading seed tenants.json..."
+    gcloud storage cp "$SEED_FILE" "gs://$GCS_BUCKET_NAME/config/tenants.json" --quiet
+    echo -e " ${GREEN}✓${NC}"
+  else
+    echo -e "  ${YELLOW}Warning: No seed file at $SEED_FILE — create config/tenants.json manually${NC}"
+  fi
+fi
+echo ""
+
+# ──────────────────────────────────────────────
 # Summary
 # ──────────────────────────────────────────────
 echo -e "${CYAN}=== Setup Summary ===${NC}"

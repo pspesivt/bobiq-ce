@@ -1,5 +1,17 @@
 const fs = require('fs');
 const path = require('path');
+const { createStorageClient, getBucket } = require('./gcs');
+
+// Lazy-init GCS bucket for tenant config loading
+let _gcsBucket = null;
+function _getTenantBucket() {
+  if (!_gcsBucket) {
+    const bucketName = getGcsBucket();
+    if (!bucketName) throw new Error('GCS_BUCKET_NAME not set — cannot load tenants.json');
+    _gcsBucket = getBucket(createStorageClient(), bucketName);
+  }
+  return _gcsBucket;
+}
 
 /**
  * Deep merge utility: merges base with override, where override values take precedence
@@ -55,32 +67,33 @@ function loadBotSetup(tenantId) {
   }
 }
 
-// Cached tenant registry
-let _tenantRegistry = null;
+// Tenant registry: GCS-backed with 5min TTL cache
+const TENANT_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+let _tenantCache = { data: null, ts: 0 };
 
 /**
- * Load tenant registry from assets/tenants.json
- * @returns {Object} Tenant registry (tenantId -> { bot_name })
+ * Load tenant registry from GCS config/tenants.json
+ * @returns {Promise<Object>} Tenant registry (tenantId -> { bot_name, auto_notes })
  */
-function loadTenants() {
-  if (_tenantRegistry) return _tenantRegistry;
-  try {
-    const tenantsPath = path.join(__dirname, '../../assets/tenants.json');
-    _tenantRegistry = JSON.parse(fs.readFileSync(tenantsPath, 'utf8'));
-    return _tenantRegistry;
-  } catch (error) {
-    console.error('Error loading tenants.json:', error.message);
-    return {};
+async function loadTenants() {
+  const now = Date.now();
+  if (_tenantCache.data && (now - _tenantCache.ts) < TENANT_CACHE_TTL) {
+    return _tenantCache.data;
   }
+  const bucket = _getTenantBucket();
+  const [content] = await bucket.file('config/tenants.json').download();
+  const data = JSON.parse(content.toString('utf-8'));
+  _tenantCache = { data, ts: Date.now() };
+  return data;
 }
 
 /**
  * Get full tenant configuration (registry entry + bot setup).
  * @param {string} tenantId - Tenant ID (e.g. 'myco', 'globex')
- * @returns {{ tenantId: string, bot_name: string, botSetup: Object }}
+ * @returns {Promise<{ tenantId: string, bot_name: string, botSetup: Object }>}
  */
-function getTenantConfig(tenantId) {
-  const tenants = loadTenants();
+async function getTenantConfig(tenantId) {
+  const tenants = await loadTenants();
   const entry = tenants[tenantId] || {};
   return {
     tenantId: tenantId || 'default',
@@ -187,10 +200,10 @@ function getGeminiModelName() {
  * Get auto-notes protocol list for a tenant.
  * Distilled is always first (hardcoded). Extra protocols come from tenants.json auto_notes.
  * @param {string} tenantId - Tenant ID
- * @returns {string[]} Protocol names, distilled always first
+ * @returns {Promise<string[]>} Protocol names, distilled always first
  */
-function getAutoNotes(tenantId) {
-  const tenants = loadTenants();
+async function getAutoNotes(tenantId) {
+  const tenants = await loadTenants();
   const config = tenants[tenantId] || {};
   const extra = config.auto_notes || [];
   return ['distilled', ...extra.filter(p => p !== 'distilled')];

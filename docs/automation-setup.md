@@ -128,7 +128,7 @@ When any pipeline writes `transcript.txt` to GCS, a separate Cloud Function (`ge
 - `distilled` notes (always, hardcoded) — foundation notes + topic extraction + RAG embedding
 - Additional protocols from tenant config (`auto_notes` in `tenants.json`)
 
-**Tenant configuration** (`assets/tenants.json`):
+**Tenant configuration** (GCS `config/tenants.json`, loaded at runtime with 5min cache):
 ```json
 {
   "myco": {

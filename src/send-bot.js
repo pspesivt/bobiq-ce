@@ -37,7 +37,7 @@ async function sendBot(options) {
   }
 
   // Load tenant-specific config
-  const tenantConfig = getTenantConfig(tenant);
+  const tenantConfig = await getTenantConfig(tenant);
   const resolvedBotName = botName || tenantConfig.bot_name;
   const botSetupConfig = tenantConfig.botSetup;
 

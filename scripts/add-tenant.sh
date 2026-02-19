@@ -18,7 +18,7 @@
 # which exchanges the code, creates a Recall V2 calendar, and saves
 # the calendar-to-tenant mapping automatically. No manual dashboard steps.
 #
-# Requires: RECALL_REGION, GCP_PROJECT, GCS_LOCATION in .env (or environment)
+# Requires: GCS_BUCKET_NAME, GCP_PROJECT, GCS_LOCATION in .env (or environment)
 
 set -euo pipefail
 
@@ -60,8 +60,10 @@ RECALL_REGION="${RECALL_REGION:-us-west-2}"
 
 ASSETS_DIR="$PROJECT_ROOT/assets"
 BOT_SETUP_FILE="$ASSETS_DIR/bot-setup.${SLUG}.json"
-TENANTS_FILE="$ASSETS_DIR/tenants.json"
 DEFAULT_SETUP="$ASSETS_DIR/bot-setup.json"
+
+GCS_BUCKET_NAME="${GCS_BUCKET_NAME:?Set GCS_BUCKET_NAME}"
+GCS_TENANTS_PATH="gs://$GCS_BUCKET_NAME/config/tenants.json"
 
 GCP_PROJECT="${GCP_PROJECT:?Set GCP_PROJECT}"
 GCS_LOCATION="${GCS_LOCATION:-us-west1}"
@@ -134,14 +136,17 @@ print(f'  b64_data length = {len(b64)}')
 echo ""
 
 # ---------------------------------------------------------------------------
-# Step 2: Register in tenants.json
+# Step 2: Register in tenants.json (GCS)
 # ---------------------------------------------------------------------------
-echo "--- Step 2: Register in tenants.json ---"
+echo "--- Step 2: Register in GCS tenants.json ---"
+
+# Download current tenants.json from GCS
+gcloud storage cp "$GCS_TENANTS_PATH" /tmp/tenants.json --quiet
 
 python3 -c "
 import json
 
-with open('$TENANTS_FILE') as f:
+with open('/tmp/tenants.json') as f:
     tenants = json.load(f)
 
 if '$SLUG' in tenants:
@@ -149,7 +154,7 @@ if '$SLUG' in tenants:
 
 tenants['$SLUG'] = {'bot_name': '$BOT_NAME', 'auto_notes': ['detailed-notes', 'executive-summary']}
 
-with open('$TENANTS_FILE', 'w') as f:
+with open('/tmp/tenants.json', 'w') as f:
     json.dump(tenants, f, indent=2, ensure_ascii=False)
     f.write('\n')
 
@@ -157,24 +162,30 @@ print(f'Registered \"$SLUG\" -> \"$BOT_NAME\" in tenants.json')
 print(f'Current tenants: {list(tenants.keys())}')
 "
 
+# Upload back to GCS
+gcloud storage cp /tmp/tenants.json "$GCS_TENANTS_PATH" --quiet
+echo "  Uploaded to $GCS_TENANTS_PATH"
+
 echo ""
 
 # ---------------------------------------------------------------------------
-# Step 3: Verify config loads
+# Step 3: Verify config loads (from GCS)
 # ---------------------------------------------------------------------------
 echo "--- Step 3: Verify config loads ---"
 
 node -e "
-const { getTenantConfig } = require('./src/utils/config');
-const tc = getTenantConfig('$SLUG');
-console.log('  tenantId:', tc.tenantId);
-console.log('  bot_name:', tc.bot_name);
-console.log('  botSetup has metadata:', !!tc.botSetup.metadata);
-console.log('  botSetup.metadata.tenant:', tc.botSetup.metadata?.tenant);
-console.log('  botSetup has image:', !!tc.botSetup.automatic_video_output?.in_call_recording?.b64_data);
-if (tc.tenantId !== '$SLUG') { console.error('FAIL: tenantId mismatch'); process.exit(1); }
-if (tc.bot_name !== '$BOT_NAME') { console.error('FAIL: bot_name mismatch'); process.exit(1); }
-console.log('  OK');
+(async () => {
+  const { getTenantConfig } = require('./src/utils/config');
+  const tc = await getTenantConfig('$SLUG');
+  console.log('  tenantId:', tc.tenantId);
+  console.log('  bot_name:', tc.bot_name);
+  console.log('  botSetup has metadata:', !!tc.botSetup.metadata);
+  console.log('  botSetup.metadata.tenant:', tc.botSetup.metadata?.tenant);
+  console.log('  botSetup has image:', !!tc.botSetup.automatic_video_output?.in_call_recording?.b64_data);
+  if (tc.tenantId !== '$SLUG') { console.error('FAIL: tenantId mismatch'); process.exit(1); }
+  if (tc.bot_name !== '$BOT_NAME') { console.error('FAIL: bot_name mismatch'); process.exit(1); }
+  console.log('  OK');
+})().catch(e => { console.error(e.message); process.exit(1); });
 "
 
 echo ""
@@ -255,12 +266,13 @@ echo "==========================================="
 echo ""
 echo "  Files $([ "$RERUN" = true ] && echo "updated" || echo "created"):"
 echo "    $BOT_SETUP_FILE"
-echo "    $TENANTS_FILE"
+echo "    $GCS_TENANTS_PATH"
 echo ""
 echo "  Next steps:"
-echo "    1. Redeploy Cloud Functions:  bash scripts/deploy-functions.sh"
-echo "    2. Test CLI:                  shrod send <url> --tenant $SLUG --verbose"
-echo "    3. Send OAuth URL to tenant user (printed above)"
-echo "    4. Verify calendar mapping:   gcloud storage cat gs://\$GCS_BUCKET_NAME/config/calendars.json"
-echo "    5. Verify GCS path:           gcloud storage ls gs://\$GCS_BUCKET_NAME/$SLUG/recordings/"
+echo "    1. Test CLI:                  shrod send <url> --tenant $SLUG --verbose"
+echo "    2. Send OAuth URL to tenant user (printed above)"
+echo "    3. Verify calendar mapping:   gcloud storage cat gs://\$GCS_BUCKET_NAME/config/calendars.json"
+echo "    4. Verify GCS path:           gcloud storage ls gs://\$GCS_BUCKET_NAME/$SLUG/recordings/"
+echo ""
+echo "  No Cloud Function redeployment needed — tenant config is loaded from GCS at runtime."
 echo ""
