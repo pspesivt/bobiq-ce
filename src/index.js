@@ -155,6 +155,19 @@ program
     await execute(recordingPath, options);
   });
 
+// Delete recordings command
+program
+  .command('delete <recording-path...>')
+  .description('Delete recordings from GCS and embeddings index')
+  .option('--tenant <id>', 'Tenant identifier', 'myco')
+  .option('--bucket <name>', 'Override GCS bucket', getGcsBucket())
+  .option('--dry-run', 'Preview without deleting')
+  .option('--json', 'Output as JSON')
+  .action(async (recordingPaths, options) => {
+    const { execute } = require('./commands/delete-recording');
+    await execute(recordingPaths, options);
+  });
+
 // Parse arguments
 program.parse(process.argv);
 
