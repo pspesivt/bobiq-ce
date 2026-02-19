@@ -23,6 +23,7 @@
   "author": "",
   "license": "MIT",
   "dependencies": {
+    "@google-cloud/functions-framework": "^3.5.0",
     "@google-cloud/speech": "^6.0.0",
     "@google-cloud/storage": "^7.0.0",
     "@google/genai": "^1.41.0",
