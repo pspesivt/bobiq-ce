@@ -173,7 +173,7 @@ npm run mcp
 # Or via Claude Code — already configured in .mcp.json
 ```
 
-Tools: `list_recordings`, `get_transcript`, `get_metadata`, `get_download_url`, `create_upload_url`, `process_upload`
+Tools: `list_recordings`, `get_transcript`, `get_metadata`, `get_download_url`, `create_upload_url`, `process_upload`, `generate_notes`, `import_recording`, `list_knowledge_base`, `add_knowledge_base_doc`, `remove_knowledge_base_doc`
 
 In stdio mode, pass `tenant` as a tool parameter. In HTTP mode (Cloud Run), tenant is derived from the API key.
 

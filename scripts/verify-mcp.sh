@@ -232,6 +232,7 @@ if [[ -n "$API_KEY" ]]; then
     check "Has list_knowledge_base tool" "$( contains "$TOOLS_BODY" "list_knowledge_base" && echo true || echo false )"
     check "Has add_knowledge_base_doc tool" "$( contains "$TOOLS_BODY" "add_knowledge_base_doc" && echo true || echo false )"
     check "Has remove_knowledge_base_doc tool" "$( contains "$TOOLS_BODY" "remove_knowledge_base_doc" && echo true || echo false )"
+    check "Has import_recording tool" "$( contains "$TOOLS_BODY" "import_recording" && echo true || echo false )"
 
     # Count tools (each tool has a "name" field in the tools array)
     TOOL_COUNT=$(echo "$TOOLS_BODY" | python3 -c "
@@ -248,7 +249,7 @@ try:
 except:
     print(0)
 " 2>/dev/null || echo "0")
-    check "Total tool count is 10" "$( [[ "$TOOL_COUNT" == "10" ]] && echo true || echo false )"
+    check "Total tool count is 11" "$( [[ "$TOOL_COUNT" == "11" ]] && echo true || echo false )"
 
     # ── 8. Live Tool Calls ────────────────────────────────
     echo ""
