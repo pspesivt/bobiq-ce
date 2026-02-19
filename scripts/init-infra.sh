@@ -192,6 +192,7 @@ if [[ -n "$PROJECT_NUMBER" ]]; then
   # - storage.objectAdmin: functions read/write/list GCS objects
   # - run.invoker: Cloud Scheduler invokes processNewRecordings via OIDC
   # - eventarc.eventReceiver: Cloud Run receives Eventarc GCS trigger events
+  # - iam.serviceAccountTokenCreator: sign blobs for GCS signed URLs on Cloud Run
   COMPUTE_SA_ROLES=(
     roles/cloudbuild.builds.builder
     roles/secretmanager.secretAccessor
@@ -199,6 +200,7 @@ if [[ -n "$PROJECT_NUMBER" ]]; then
     roles/run.invoker
     roles/speech.client
     roles/eventarc.eventReceiver
+    roles/iam.serviceAccountTokenCreator  # signed URL generation (signBlob)
   )
 
   echo "--- Granting roles to default compute SA ($COMPUTE_SA) ---"
