@@ -108,7 +108,7 @@ function parseDuration(val) {
  * We group consecutive words by speaker into segments matching the format above.
  *
  * @param {Object} sttResults - Parsed JSON from GCS output file (BatchRecognizeResults)
- * @returns {Array} Recall.ai-compatible transcript.json array
+ * @returns {{ transcript: Array, detectedLanguages: string[] }} Recall.ai-compatible transcript + detected languages sorted by usage frequency
  */
 export function convertSttToRecallFormat(sttResults) {
   // Collect all words from all results. The last result alternative
@@ -116,10 +116,20 @@ export function convertSttToRecallFormat(sttResults) {
   // we flatten everything and deduplicate by offset.
   const allWords = [];
   const results = sttResults.results || [];
+  const langWordCounts = new Map();
 
   for (const result of results) {
     const alt = result.alternatives?.[0];
     if (!alt?.words) continue;
+
+    // Collect language code from result-level field
+    const langCode = result.languageCode || result.language_code || '';
+
+    const wordCount = alt.words.length;
+    if (langCode) {
+      langWordCounts.set(langCode, (langWordCounts.get(langCode) || 0) + wordCount);
+    }
+
     for (const w of alt.words) {
       allWords.push({
         text: w.word,
@@ -130,7 +140,12 @@ export function convertSttToRecallFormat(sttResults) {
     }
   }
 
-  if (allWords.length === 0) return [];
+  // Sort detected languages by word count descending (primary language first)
+  const detectedLanguages = [...langWordCounts.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .map(([code]) => code);
+
+  if (allWords.length === 0) return { transcript: [], detectedLanguages };
 
   // Sort by start time
   allWords.sort((a, b) => a.start - b.start);
@@ -166,7 +181,7 @@ export function convertSttToRecallFormat(sttResults) {
   });
 
   // Convert to Recall.ai format
-  return segments.map(seg => ({
+  const transcript = segments.map(seg => ({
     participant: speakerMap.get(seg.speaker),
     words: seg.words.map(w => ({
       text: w.text,
@@ -174,4 +189,6 @@ export function convertSttToRecallFormat(sttResults) {
       end_timestamp: { relative: w.end },
     })),
   }));
+
+  return { transcript, detectedLanguages };
 }

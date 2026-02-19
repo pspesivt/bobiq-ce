@@ -439,7 +439,7 @@ function createMcpServer() {
       const sttResults = JSON.parse(sttBuffer.toString());
 
       // Convert to Recall.ai format
-      const transcriptJson = convertSttToRecallFormat(sttResults);
+      const { transcript: transcriptJson, detectedLanguages } = convertSttToRecallFormat(sttResults);
       if (transcriptJson.length === 0) {
         return textResult('STT produced no transcribable content.');
       }
@@ -451,6 +451,7 @@ function createMcpServer() {
       );
 
       // Run existing formatting pipeline (Gemini title + summary -> transcript.txt)
+      const sttLanguages = detectedLanguages.length > 0 ? detectedLanguages : [params.language];
       const formatResult = await formatSingleTranscript({
         gcsPath: gcsPath.replace(/\/$/, ''),
         bucket,
@@ -458,6 +459,7 @@ function createMcpServer() {
         geminiModelName: getGeminiModelName(),
         gcsOnly: true,
         logger: console,
+        languages: sttLanguages,
       });
 
       // Create metadata.json
@@ -468,12 +470,14 @@ function createMcpServer() {
           created_at: new Date().toISOString(),
         },
         bot: null,
+        languages: sttLanguages,
         upload: {
           source: 'mcp',
           original_filename: mediaFile.name.split('/').pop(),
           transcription: {
             provider: 'google-stt-v2',
             language: params.language,
+            detected_languages: detectedLanguages,
             min_speakers: params.min_speakers,
             max_speakers: params.max_speakers,
           },

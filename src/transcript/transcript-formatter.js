@@ -294,7 +294,8 @@ async function generateMetadata(transcriptText, ai, modelName, logger) {
   const defaultResult = {
     title: 'Meeting Recording',
     summary: 'Transcript of recorded meeting.',
-    aiGenerated: false
+    aiGenerated: false,
+    languages: []
   };
 
   if (!ai || !transcriptText || transcriptText.trim().length < 50) {
@@ -309,12 +310,13 @@ async function generateMetadata(transcriptText, ai, modelName, logger) {
   const prompt = `Analyze this meeting transcript and provide:
 1. A concise, descriptive title (5 words maximum)
 2. An ultra-concise summary (2 sentences maximum, focus on key topics discussed and any decisions made)
+3. Languages spoken in the meeting as BCP-47 codes (e.g. "en-US", "es-ES", "ru-RU"). Order by predominance — most spoken language first. If unsure about regional variant, use the base region (e.g. "en-US" for English).
 
 Transcript:
 ${truncatedText}
 
 Respond ONLY with valid JSON in this exact format (no markdown, no code blocks):
-{"title": "Your Title Here", "summary": "Your summary here."}`;
+{"title": "Your Title Here", "summary": "Your summary here.", "languages": ["en-US"]}`;
 
   const MAX_RETRIES = 3;
   const BASE_DELAY_MS = 2000;
@@ -340,7 +342,8 @@ Respond ONLY with valid JSON in this exact format (no markdown, no code blocks):
       return {
         title: parsed.title || defaultResult.title,
         summary: parsed.summary || defaultResult.summary,
-        aiGenerated: true
+        aiGenerated: true,
+        languages: Array.isArray(parsed.languages) ? parsed.languages : []
       };
     } catch (error) {
       lastError = error;
@@ -372,6 +375,13 @@ function buildFrontmatter(data) {
   lines.push(`type: ${data.type}`);
   lines.push(`date: ${data.date}`);
   lines.push(`duration: ${data.duration}`);
+
+  if (data.languages && data.languages.length > 0) {
+    lines.push('languages:');
+    for (const lang of data.languages) {
+      lines.push(`  - ${lang}`);
+    }
+  }
 
   if (data.participants && data.participants.length > 0) {
     lines.push('participants:');
@@ -430,7 +440,8 @@ async function formatSingleTranscript(options) {
     geminiModelName = 'gemini-2.5-flash-lite',
     localOutputDir = path.join(process.cwd(), 'transcripts'),
     dryRun = false,
-    logger = console
+    logger = console,
+    languages: preDetectedLanguages,
   } = options;
 
   const bucketName = bucket.name;
@@ -492,6 +503,11 @@ async function formatSingleTranscript(options) {
       await new Promise(resolve => setTimeout(resolve, 1000));
     }
 
+    // Resolve languages: prefer pre-detected (STT v2), fall back to Gemini-detected
+    const languages = (preDetectedLanguages && preDetectedLanguages.length > 0)
+      ? preDetectedLanguages
+      : (generatedMeta.languages || []);
+
     // Build output
     const slug = slugify(generatedMeta.title);
     const frontmatter = buildFrontmatter({
@@ -500,6 +516,7 @@ async function formatSingleTranscript(options) {
       type: meetingType,
       date: meetingDate,
       duration: formatDuration(duration),
+      languages,
       participants,
       summary: generatedMeta.summary,
       aiGenerated: generatedMeta.aiGenerated
@@ -534,9 +551,30 @@ async function formatSingleTranscript(options) {
         fs.writeFileSync(localOutputPath, output, 'utf-8');
         logger.log(`Local: ${localOutputPath}`);
       }
+
+      // 3. Patch metadata.json with detected languages if it exists and lacks them
+      if (languages.length > 0) {
+        try {
+          const metaFile = bucket.file(`${folderPath}/metadata.json`);
+          const [metaExists] = await metaFile.exists();
+          if (metaExists) {
+            const [metaBuf] = await metaFile.download();
+            const metaObj = JSON.parse(metaBuf.toString());
+            if (!metaObj.languages || metaObj.languages.length === 0) {
+              metaObj.languages = languages;
+              await metaFile.save(JSON.stringify(metaObj, null, 2), {
+                contentType: 'application/json',
+              });
+              logger.log(`Patched metadata.json with languages: ${languages.join(', ')}`);
+            }
+          }
+        } catch (patchErr) {
+          logger.warn?.(`Failed to patch metadata.json with languages: ${patchErr.message}`);
+        }
+      }
     }
 
-    return { success: true, gcsPath: gcsOutputPath, localPath: localOutputPath };
+    return { success: true, gcsPath: gcsOutputPath, localPath: localOutputPath, languages };
 
   } catch (error) {
     logger.error(`Error processing ${folderPath}: ${error.message}`);

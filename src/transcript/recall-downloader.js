@@ -247,6 +247,7 @@ async function processRecording(recording, { apiKey, baseUrl, bucket, deleteAfte
       meeting_url: botDetails.meeting_url,
       metadata: botDetails.metadata || {}
     },
+    languages: [],
     download_info: {
       downloaded_at: existingMetadata?.download_info?.downloaded_at || new Date().toISOString(),
       last_updated_at: new Date().toISOString(),
