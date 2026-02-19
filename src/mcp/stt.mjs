@@ -19,7 +19,7 @@ import { v2 } from '@google-cloud/speech';
  * @param {string} opts.gcsUri        - gs://bucket/path/to/audio.mp3
  * @param {string} opts.outputGcsUri  - gs://bucket/path/to/output/ (trailing slash)
  * @param {string} opts.projectId     - GCP project ID
- * @param {string} opts.location      - GCP location (e.g. 'us-central1')
+ * @param {string} opts.location      - GCP location (e.g. 'us')
  * @param {string} opts.languageCode  - BCP-47 code (default 'en-US')
  * @param {number} opts.minSpeakers   - min speaker count (default 2)
  * @param {number} opts.maxSpeakers   - max speaker count (default 6)
@@ -29,7 +29,7 @@ export async function batchRecognize({
   gcsUri,
   outputGcsUri,
   projectId,
-  location = 'us-central1',
+  location = 'us',
   languageCode = 'en-US',
   minSpeakers = 2,
   maxSpeakers = 6,
@@ -46,10 +46,8 @@ export async function batchRecognize({
     config: {
       autoDecodingConfig: {},
       languageCodes: [languageCode],
-      model: 'long',
+      model: 'chirp_3',
       features: {
-        enableWordTimeOffsets: true,
-        enableWordConfidence: true,
         diarizationConfig: {
           minSpeakerCount: minSpeakers,
           maxSpeakerCount: maxSpeakers,
