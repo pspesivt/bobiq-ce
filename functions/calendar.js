@@ -184,7 +184,7 @@ async function handleSyncEvents(calendarId, updatedAtGte, { config, bucket, logg
   }
 
   // Load tenant config for bot setup
-  const tenantConfig = getTenantConfig(tenant);
+  const tenantConfig = await getTenantConfig(tenant);
 
   for (const event of events) {
     try {

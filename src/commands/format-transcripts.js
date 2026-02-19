@@ -57,7 +57,7 @@ async function execute(options) {
 
     if (backfill) {
       // Backfill mode: scan all tenants, patch flags, reformat defaults
-      const tenants = loadTenants();
+      const tenants = await loadTenants();
       const tenantIds = Object.keys(tenants);
       const tenantPrefixes = tenantIds.map(t => `${t}/recordings/`);
 

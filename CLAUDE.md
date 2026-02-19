@@ -25,7 +25,7 @@ assets/
     distilled.md           Foundation: compressed notes + topic extraction
     detailed-notes.md      6-step exhaustive notes
     executive-summary.md   One-page summary
-  tenants.json             Tenant registry (bot_name + auto_notes per tenant)
+  tenants.json             Seed file for init-infra.sh (runtime config in GCS)
   bot-setup.*.json         Per-tenant bot configuration
 functions/                 Cloud Functions (webhook, calendar OAuth, scheduler, GCS notes trigger)
 docs/                      Documentation
@@ -53,12 +53,14 @@ CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs`
 ## GCS Storage Layout
 
 ```
+config/
+  tenants.json                         Tenant registry (shared, runtime)
+  calendars.json                       Calendar-to-tenant mapping
 {tenant}/
   config/
     embeddings-index.json              Hybrid RAG embeddings index
     knowledge-base/*.md                Per-tenant knowledge base documents
     mcp-api-keys.json                  API keys for HTTP mode auth
-    calendars.json                     Calendar-to-tenant mapping
   recordings/YYYY/MM/DD/HHmmss-{id}/
     video.mp4, audio.mp3
     transcript.json, transcript.txt
@@ -99,7 +101,11 @@ CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs`
 | `processNewRecordings` | HTTP (Cloud Scheduler) | Catch missed recordings every 4h |
 | `generateNotesOnTranscript` | Eventarc GCS object.finalize | Auto-generate notes when transcript.txt is written |
 
-## Tenant Config (`assets/tenants.json`)
+## Tenant Config (GCS `config/tenants.json`)
+
+Tenant registry lives in GCS at `config/tenants.json` (bucket root, shared across tenants). Loaded at runtime with 5min TTL cache — no redeployment needed for tenant changes.
+
+`assets/tenants.json` is the seed file used by `init-infra.sh` for fresh setups.
 
 Each tenant has `bot_name` and optional `auto_notes` (list of additional protocols to auto-generate after transcript formatting). `distilled` is always generated regardless of config.
 

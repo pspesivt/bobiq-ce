@@ -14,6 +14,7 @@
 
 const crypto = require('crypto');
 const { Storage } = require('@google-cloud/storage');
+const functions = require('@google-cloud/functions-framework');
 
 // Lazy-loaded modules (resolved relative to project root)
 let recallDownloader;
@@ -623,6 +624,10 @@ async function loadNotesModule() {
 async function generateNotesOnTranscript(cloudEvent) {
   const logger = createLogger('notes-trigger');
   const data = cloudEvent.data;
+  if (!data || !data.name) {
+    logger.warn(`Ignoring event with missing data: ${JSON.stringify(cloudEvent)}`);
+    return;
+  }
   const objectName = data.name;
 
   // Guard: only process transcript.txt files inside recordings/
@@ -661,7 +666,7 @@ async function generateNotesOnTranscript(cloudEvent) {
   };
 
   // Get tenant auto-notes config
-  const protocols = configUtils.getAutoNotes(tenant);
+  const protocols = await configUtils.getAutoNotes(tenant);
   logger.info(`Protocols to generate: ${protocols.join(', ')}`);
 
   // Load notes module (ESM dynamic import from CJS)
@@ -706,9 +711,12 @@ async function generateNotesOnTranscript(cloudEvent) {
 // EXPORTS
 // ============================================================================
 
+// Register CloudEvent handler with functions-framework so it receives
+// CloudEvent objects instead of (req, res) for Eventarc GCS triggers.
+functions.cloudEvent('generateNotesOnTranscript', generateNotesOnTranscript);
+
 module.exports = {
   handleRecallWebhook,
   handleCalendarOAuth,
   processNewRecordings,
-  generateNotesOnTranscript,
 };

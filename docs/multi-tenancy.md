@@ -96,7 +96,7 @@ shrod send "https://zoom.us/j/123" --tenant globex --bot-name "Custom Name"
 
 The `--tenant` flag controls:
 - Which bot config loads (`assets/bot-setup.{tenant}.json`)
-- Bot name (from `assets/tenants.json`)
+- Bot name (from GCS `config/tenants.json`)
 - `metadata.tenant` value injected into API request
 - GCS path prefix for recordings
 
@@ -159,24 +159,19 @@ No Recall dashboard interaction needed. No manual PATCH of bot_config. The OAuth
    # Edit: replace b64_data with contents of newbot.b64.txt
    ```
 
-3. **Register tenant** in `assets/tenants.json`:
+3. **Register tenant** in GCS `config/tenants.json` (handled by `add-tenant.sh`):
    ```json
-   "newtenant": { "bot_name": "NewBot Name" }
+   "newtenant": { "bot_name": "NewBot Name", "auto_notes": ["detailed-notes", "executive-summary"] }
    ```
 
-4. **Redeploy Cloud Functions**:
-   ```bash
-   bash scripts/deploy-functions.sh
-   ```
-
-5. **Test**:
+4. **Test**:
    ```bash
    shrod send "https://meet.google.com/test" --tenant newtenant --verbose
    ```
 
-6. **Verify** recordings land at `newtenant/recordings/...` in GCS.
+5. **Verify** recordings land at `newtenant/recordings/...` in GCS.
 
-No code changes required. Just config files + redeploy.
+No code changes or deploys required. Tenant config is loaded from GCS at runtime (5min TTL cache).
 
 ## GCS Layout
 
@@ -197,6 +192,7 @@ gs://bucket/
 │   │   └── ...                                # Same structure as myco
 │   └── recordings/2025/01/22/143000-ghi789/   # Jordan / Beacon
 ├── config/
+│   ├── tenants.json                            # Tenant registry (shared, runtime)
 │   ├── mcp-api-keys.json                      # Shared API keys
 │   └── calendars.json                         # Calendar-to-tenant mapping
 └── recordings/                                 # Legacy (empty after migration)

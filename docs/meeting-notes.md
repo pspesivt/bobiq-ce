@@ -27,7 +27,7 @@ Notes are generated automatically whenever `transcript.txt` is written to GCS, v
 
 **Always generated**: `distilled` — foundation notes + topic extraction + RAG embedding. Cannot be disabled.
 
-**Per-tenant config**: Additional protocols controlled by `auto_notes` in `assets/tenants.json`:
+**Per-tenant config**: Additional protocols controlled by `auto_notes` in GCS `config/tenants.json`:
 ```json
 {
   "myco": {

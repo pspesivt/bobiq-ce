@@ -237,7 +237,12 @@ if [[ -n "$API_KEY" ]]; then
     TOOL_COUNT=$(echo "$TOOLS_BODY" | python3 -c "
 import sys, json
 try:
-    data = json.load(sys.stdin)
+    raw = sys.stdin.read()
+    for line in raw.splitlines():
+        if line.startswith('data: '):
+            raw = line[6:]
+            break
+    data = json.loads(raw)
     tools = data.get('result', {}).get('tools', [])
     print(len(tools))
 except:
