@@ -380,7 +380,7 @@ function createMcpServer() {
 
   server.tool(
     'process_upload',
-    'Process an uploaded recording: transcribe with Google STT v2, generate formatted transcript. This takes 5-15 minutes for long recordings.',
+    'Process an uploaded recording: transcribe with Google STT v2, generate formatted transcript. Returns immediately — processing runs in the background (5-15 min). Poll with get_transcript to check completion.',
     withTenant({
       recording_id: z.string().describe('Recording ID from create_upload_url'),
       language: z.string().default('en-US').describe('BCP-47 language code'),
@@ -397,6 +397,7 @@ function createMcpServer() {
 
       const timestamp = new Date(parseInt(match[1]));
       const gcsPath = buildGcsPath(timestamp.toISOString(), params.recording_id, tenant);
+      const recordingPath = gcsPath.replace(new RegExp(`^${tenant}/recordings/`), '').replace(/\/$/, '');
 
       // Find the uploaded audio/video file
       const [files] = await bucket.getFiles({ prefix: gcsPath });
@@ -413,100 +414,118 @@ function createMcpServer() {
         return textResult(`Already processed. Transcript preview:\n\n${existingTxt.slice(0, 1000)}`);
       }
 
-      const bucketName = getGcsBucket();
-      const projectId = getGcpProject();
-      const gcsUri = `gs://${bucketName}/${mediaFile.name}`;
-      const outputGcsUri = `gs://${bucketName}/${gcsPath}stt-output/`;
-
-      // Run STT v2 BatchRecognize (blocks until complete)
-      let sttResponse;
-      try {
-        sttResponse = await batchRecognize({
-          gcsUri,
-          outputGcsUri,
-          projectId,
-          location: 'us-central1',
-          languageCode: params.language,
-          minSpeakers: params.min_speakers,
-          maxSpeakers: params.max_speakers,
-        });
-      } catch (err) {
-        return textResult(`STT BatchRecognize failed: ${err.message}`);
-      }
-
-      // Find and download STT output file from GCS
-      const [outputFiles] = await bucket.getFiles({ prefix: `${gcsPath}stt-output/` });
-      const sttOutputFile = outputFiles.find(f => f.name.endsWith('.json'));
-      if (!sttOutputFile) {
-        return textResult('STT completed but no output JSON found.');
-      }
-
-      const [sttBuffer] = await sttOutputFile.download();
-      const sttResults = JSON.parse(sttBuffer.toString());
-
-      // Convert to Recall.ai format
-      const { transcript: transcriptJson, detectedLanguages } = convertSttToRecallFormat(sttResults);
-      if (transcriptJson.length === 0) {
-        return textResult('STT produced no transcribable content.');
-      }
-
-      // Save transcript.json
-      await bucket.file(`${gcsPath}transcript.json`).save(
-        JSON.stringify(transcriptJson, null, 2),
-        { contentType: 'application/json' },
-      );
-
-      // Run existing formatting pipeline (Gemini title + summary -> transcript.txt)
-      const sttLanguages = detectedLanguages.length > 0 ? detectedLanguages : [params.language];
-      const formatResult = await formatSingleTranscript({
-        gcsPath: gcsPath.replace(/\/$/, ''),
-        bucket,
-        geminiApiKey: getGeminiApiKey(),
-        geminiModelName: getGeminiModelName(),
-        gcsOnly: true,
-        logger: console,
-        languages: sttLanguages,
-      });
-
-      // Create metadata.json
-      const metadata = {
-        recording: {
-          id: params.recording_id,
-          started_at: timestamp.toISOString(),
-          created_at: new Date().toISOString(),
-        },
-        bot: null,
-        languages: sttLanguages,
-        upload: {
-          source: 'mcp',
-          original_filename: mediaFile.name.split('/').pop(),
-          transcription: {
-            provider: 'google-stt-v2',
-            language: params.language,
-            detected_languages: detectedLanguages,
-            min_speakers: params.min_speakers,
-            max_speakers: params.max_speakers,
-          },
-        },
-        download_info: {
-          downloaded_at: new Date().toISOString(),
-          gcs_path: gcsPath,
-          artifacts: ['transcript.json', 'transcript.txt', mediaFile.name.split('/').pop()],
-        },
+      // Fire-and-forget: kick off STT + formatting in the background
+      const bgParams = {
+        gcsPath,
+        mediaFileName: mediaFile.name,
+        recordingId: params.recording_id,
+        timestamp,
+        language: params.language,
+        minSpeakers: params.min_speakers,
+        maxSpeakers: params.max_speakers,
       };
 
-      await bucket.file(`${gcsPath}metadata.json`).save(
-        JSON.stringify(metadata, null, 2),
-        { contentType: 'application/json' },
-      );
+      processUploadBackground(bgParams).catch(err => {
+        console.error(`[process_upload] Background processing failed for ${gcsPath}:`, err);
+      });
 
-      // Return result
-      const transcript = await readGcsText(`${gcsPath}transcript.txt`);
       return textResult(
-        `Transcription complete.\n\nSegments: ${transcriptJson.length}\nFormat: ${formatResult.success ? 'OK' : 'failed (' + formatResult.error + ')'}\n\nPreview:\n${(transcript || '').slice(0, 1500)}`,
+        `Processing triggered.\nRecording path: ${recordingPath}\nEstimated time: 5-15 minutes.\nCheck status with get_transcript(recording_path="${recordingPath}").`,
       );
     },
   );
+
+  /**
+   * Background STT + formatting pipeline for process_upload.
+   * Runs fire-and-forget — errors are logged, not returned to the caller.
+   */
+  async function processUploadBackground({ gcsPath, mediaFileName, recordingId, timestamp, language, minSpeakers, maxSpeakers }) {
+    const bucketName = getGcsBucket();
+    const projectId = getGcpProject();
+    const gcsUri = `gs://${bucketName}/${mediaFileName}`;
+    const outputGcsUri = `gs://${bucketName}/${gcsPath}stt-output/`;
+
+    console.log(`[process_upload] Starting STT for ${gcsPath}`);
+
+    // Run STT v2 BatchRecognize
+    await batchRecognize({
+      gcsUri,
+      outputGcsUri,
+      projectId,
+      location: 'us',
+      languageCode: language,
+      minSpeakers,
+      maxSpeakers,
+    });
+
+    // Find and download STT output file from GCS
+    const [outputFiles] = await bucket.getFiles({ prefix: `${gcsPath}stt-output/` });
+    const sttOutputFile = outputFiles.find(f => f.name.endsWith('.json'));
+    if (!sttOutputFile) {
+      throw new Error('STT completed but no output JSON found.');
+    }
+
+    const [sttBuffer] = await sttOutputFile.download();
+    const sttResults = JSON.parse(sttBuffer.toString());
+
+    // Convert to Recall.ai format
+    const { transcript: transcriptJson, detectedLanguages } = convertSttToRecallFormat(sttResults);
+    if (transcriptJson.length === 0) {
+      throw new Error('STT produced no transcribable content.');
+    }
+
+    // Save transcript.json
+    await bucket.file(`${gcsPath}transcript.json`).save(
+      JSON.stringify(transcriptJson, null, 2),
+      { contentType: 'application/json' },
+    );
+
+    // Run existing formatting pipeline (Gemini title + summary -> transcript.txt)
+    const sttLanguages = detectedLanguages.length > 0 ? detectedLanguages : [language];
+    await formatSingleTranscript({
+      gcsPath: gcsPath.replace(/\/$/, ''),
+      bucket,
+      geminiApiKey: getGeminiApiKey(),
+      geminiModelName: getGeminiModelName(),
+      gcsOnly: true,
+      logger: console,
+      languages: sttLanguages,
+    });
+
+    // Create metadata.json
+    const metadata = {
+      recording: {
+        id: recordingId,
+        started_at: timestamp.toISOString(),
+        created_at: new Date().toISOString(),
+      },
+      bot: null,
+      languages: sttLanguages,
+      upload: {
+        source: 'mcp',
+        original_filename: mediaFileName.split('/').pop(),
+        transcription: {
+          provider: 'google-stt-v2',
+          language,
+          detected_languages: detectedLanguages,
+          min_speakers: minSpeakers,
+          max_speakers: maxSpeakers,
+        },
+      },
+      download_info: {
+        downloaded_at: new Date().toISOString(),
+        gcs_path: gcsPath,
+        artifacts: ['transcript.json', 'transcript.txt', mediaFileName.split('/').pop()],
+      },
+    };
+
+    await bucket.file(`${gcsPath}metadata.json`).save(
+      JSON.stringify(metadata, null, 2),
+      { contentType: 'application/json' },
+    );
+
+    console.log(`[process_upload] Completed successfully for ${gcsPath}`);
+  }
 
   // ---------- Tool 7: generate_notes ----------
 
