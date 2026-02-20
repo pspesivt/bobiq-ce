@@ -221,7 +221,7 @@ if [[ -n "$API_KEY" ]]; then
 
     check "tools/list returns response" "$( [[ -n "$TOOLS_BODY" ]] && echo true || echo false )"
 
-    # All 10 tools must be present
+    # All 12 tools must be present
     check "Has list_recordings tool" "$( contains "$TOOLS_BODY" "list_recordings" && echo true || echo false )"
     check "Has get_transcript tool" "$( contains "$TOOLS_BODY" "get_transcript" && echo true || echo false )"
     check "Has get_metadata tool" "$( contains "$TOOLS_BODY" "get_metadata" && echo true || echo false )"
@@ -233,6 +233,7 @@ if [[ -n "$API_KEY" ]]; then
     check "Has add_knowledge_base_doc tool" "$( contains "$TOOLS_BODY" "add_knowledge_base_doc" && echo true || echo false )"
     check "Has remove_knowledge_base_doc tool" "$( contains "$TOOLS_BODY" "remove_knowledge_base_doc" && echo true || echo false )"
     check "Has import_recording tool" "$( contains "$TOOLS_BODY" "import_recording" && echo true || echo false )"
+    check "Has list_protocols tool" "$( contains "$TOOLS_BODY" "list_protocols" && echo true || echo false )"
 
     # Count tools (each tool has a "name" field in the tools array)
     TOOL_COUNT=$(echo "$TOOLS_BODY" | python3 -c "
@@ -249,7 +250,7 @@ try:
 except:
     print(0)
 " 2>/dev/null || echo "0")
-    check "Total tool count is 11" "$( [[ "$TOOL_COUNT" == "11" ]] && echo true || echo false )"
+    check "Total tool count is 12" "$( [[ "$TOOL_COUNT" == "12" ]] && echo true || echo false )"
 
     # ── 8. Live Tool Calls ────────────────────────────────
     echo ""
@@ -272,33 +273,42 @@ except:
       '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"list_recordings","arguments":{"date":"2026","limit":3}}}')
     check "list_recordings with date filter returns content" "$( contains "$LIST_DATE_BODY" "content" && echo true || echo false )"
 
+    # list_protocols
+    PROTOCOLS_BODY=$(mcp_post "$MAIN_SESSION" \
+      '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_protocols","arguments":{}}}')
+    check "list_protocols executes" "$( [[ -n "$PROTOCOLS_BODY" ]] && echo true || echo false )"
+    check "list_protocols returns content" "$( contains "$PROTOCOLS_BODY" "content" && echo true || echo false )"
+    check "list_protocols has distilled" "$( contains "$PROTOCOLS_BODY" "distilled" && echo true || echo false )"
+    check "list_protocols has detailed-notes" "$( contains "$PROTOCOLS_BODY" "detailed-notes" && echo true || echo false )"
+    check "list_protocols has executive-summary" "$( contains "$PROTOCOLS_BODY" "executive-summary" && echo true || echo false )"
+
     # ── 9. Tool Call Error Handling ───────────────────────
     echo ""
     echo "--- Tool Error Handling ---"
 
     # Invalid recording path format
     BAD_PATH_BODY=$(mcp_post "$MAIN_SESSION" \
-      '{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_transcript","arguments":{"recording_path":"not-a-valid-path"}}}')
+      '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_transcript","arguments":{"recording_path":"not-a-valid-path"}}}')
     check "get_transcript with bad path returns error" "$( contains "$BAD_PATH_BODY" "error" || contains "$BAD_PATH_BODY" "Invalid" && echo true || echo false )"
 
     # Non-existent recording (valid format, no data)
     MISSING_BODY=$(mcp_post "$MAIN_SESSION" \
-      '{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_transcript","arguments":{"recording_path":"1999/01/01/000000-nonexistent"}}}')
+      '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_transcript","arguments":{"recording_path":"1999/01/01/000000-nonexistent"}}}')
     check "get_transcript for missing recording returns graceful response" "$( contains "$MISSING_BODY" "content" && echo true || echo false )"
 
     # Unknown tool name
     UNKNOWN_TOOL_BODY=$(mcp_post "$MAIN_SESSION" \
-      '{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"nonexistent_tool","arguments":{}}}')
+      '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"nonexistent_tool","arguments":{}}}')
     check "Unknown tool name returns error" "$( contains "$UNKNOWN_TOOL_BODY" "error" && echo true || echo false )"
 
     # Unsupported file type in get_download_url
     BAD_FILE_BODY=$(mcp_post "$MAIN_SESSION" \
-      '{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_download_url","arguments":{"recording_path":"1999/01/01/000000-nonexistent","filename":"video.mp4"}}}')
+      '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"get_download_url","arguments":{"recording_path":"1999/01/01/000000-nonexistent","filename":"video.mp4"}}}')
     check "get_download_url for missing file returns graceful response" "$( contains "$BAD_FILE_BODY" "content" && echo true || echo false )"
 
     # generate_notes with non-existent recording (should return error about missing transcript)
     NOTES_MISSING_BODY=$(mcp_post "$MAIN_SESSION" \
-      '{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"generate_notes","arguments":{"recording_path":"1999/01/01/000000-nonexistent","protocol":"distilled"}}}')
+      '{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"generate_notes","arguments":{"recording_path":"1999/01/01/000000-nonexistent","protocol":"distilled"}}}')
     check "generate_notes for missing recording returns transcript error" "$(
       contains "$NOTES_MISSING_BODY" "transcript" || contains "$NOTES_MISSING_BODY" "error" && echo true || echo false
     )"
