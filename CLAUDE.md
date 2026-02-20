@@ -11,7 +11,7 @@ src/
     server.mjs             MCP server — 11 tools, dual stdio/http transport (ESM)
     notes.mjs              Notes generation pipeline — shared by MCP + CLI (ESM)
     stt.mjs                Google STT v2 BatchRecognize (ESM)
-    protocols.mjs          Protocol loader + template renderer (ESM)
+    protocols.mjs          Protocol loader + template renderer, GCS-backed with filesystem fallback (ESM)
     rag.mjs                RAG abstraction: indexing, retrieval, knowledge base (ESM)
   transcript/
     recall-downloader.js   Download recordings from Recall.ai to GCS (CJS)
@@ -21,7 +21,7 @@ src/
     gcs.js                 GCS client factory (CJS)
     embeddings.js          Embedding generation, similarity scoring, hybrid RAG utils (CJS)
 assets/
-  protocols/               Meeting notes protocol templates (auto-discovered)
+  protocols/               Meeting notes protocol templates (bundled fallback; runtime loads from GCS)
     distilled.md           Foundation: compressed notes + topic extraction
     detailed-notes.md      6-step exhaustive notes
     executive-summary.md   One-page summary
@@ -57,8 +57,10 @@ CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs`
 config/
   tenants.json                         Tenant registry (shared, runtime)
   calendars.json                       Calendar-to-tenant mapping
+  protocols/*.md                       Protocol templates (global overrides)
 {tenant}/
   config/
+    protocols/*.md                     Tenant-specific protocol overrides
     embeddings-index.json              Hybrid RAG embeddings index
     knowledge-base/
       soul.md                          AI personality (-> Gemini systemInstruction)

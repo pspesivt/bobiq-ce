@@ -11,6 +11,7 @@ Upgrade the Cloud Run MCP server to support `generate_notes` with protocol templ
 - [ ] All code changes committed and pushed
 - [ ] `.gcloudignore` contains `!assets/protocols/*.md` negation (protocol templates must be in build context)
 - [ ] `assets/protocols/` has at least: `distilled.md`, `detailed-notes.md`, `executive-summary.md`
+- [ ] Note: `assets/protocols/` is the filesystem fallback layer. GCS protocols (`config/protocols/` for global, `{tenant}/config/protocols/` for tenant) take precedence at runtime.
 - [ ] `GEMINI_API_KEY` is in Secret Manager: `gcloud secrets versions access latest --secret=GEMINI_API_KEY --project="$GCP_PROJECT" | head -c 5`
 - [ ] `.env` has `GCP_PROJECT`, `GCS_BUCKET_NAME` set
 
@@ -114,6 +115,8 @@ docker run --rm <image-url> ls /app/assets/protocols/
 ```
 
 If empty, the `.gcloudignore` fix didn't take effect. Verify the negation rule is present and rebuild.
+
+**Note:** If `generate_notes` returns "Unknown protocol" and you have protocols in GCS, verify the GCS files exist at the correct paths (`config/protocols/{name}.md` for global or `{tenant}/config/protocols/{name}.md` for tenant-specific). Filesystem protocols in `assets/protocols/` are only the fallback layer — GCS protocols take precedence at runtime.
 
 ---
 
