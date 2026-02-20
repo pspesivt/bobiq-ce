@@ -99,7 +99,7 @@ async function executeSingle({
   bucket, tenant, recordingPath, geminiApiKey,
   protocol, context, dryRun, force, json, logger, readGcsText, generateNotes, getProtocol,
 }) {
-  const protocolDef = getProtocol(protocol);
+  const protocolDef = await getProtocol(protocol, bucket, tenant);
   const meta = protocolDef?.meta || {};
   const modelName = process.env.GEMINI_NOTES_MODEL || meta.model || 'gemini-3-flash-preview';
 

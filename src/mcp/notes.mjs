@@ -58,7 +58,7 @@ async function generateNotesInternal({
   const languages = fm.languages || [];
 
   // Get protocol definition
-  const protocolDef = getProtocol(protocol);
+  const protocolDef = await getProtocol(protocol, bucket, tenant);
   if (!protocolDef) {
     return { error: `Unknown protocol: ${protocol}` };
   }
@@ -115,7 +115,7 @@ async function generateNotesInternal({
     languages: languages.join(', '),
   };
 
-  const rendered = renderProtocol(protocol, templateVars);
+  const rendered = await renderProtocol(protocol, templateVars, bucket, tenant);
   if (!rendered) {
     return { error: `Failed to render protocol template: ${protocol}` };
   }
@@ -227,9 +227,9 @@ async function generateNotes({
   const output = [];
 
   // Validate protocol exists
-  const protocolDef = getProtocol(protocol);
+  const protocolDef = await getProtocol(protocol, bucket, tenant);
   if (!protocolDef) {
-    const available = listProtocols().map(p => p.name).join(', ');
+    const available = (await listProtocols(bucket, tenant)).map(p => p.name).join(', ');
     return { log: [], error: `Unknown protocol: "${protocol}". Available: ${available}` };
   }
 
