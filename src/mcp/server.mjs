@@ -564,7 +564,7 @@ function createMcpServer() {
       }
 
       const output = [...result.log];
-      const protocolDef = getProtocol(protocol);
+      const protocolDef = await getProtocol(protocol, bucket, tenant);
       output.push('');
       output.push(`--- ${protocolDef?.meta?.title || protocol} ---`);
       output.push('');

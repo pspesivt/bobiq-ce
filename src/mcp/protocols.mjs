@@ -1,7 +1,12 @@
 /**
  * Protocol loader and template renderer.
  *
- * Auto-discovers protocol files from assets/protocols/*.md.
+ * Three-layer resolution: tenant GCS > global GCS > filesystem.
+ * Each layer has its own cache strategy:
+ *   - Filesystem: loaded once, never expires (bundled files don't change at runtime)
+ *   - Global GCS (config/protocols/*.md): 5min TTL
+ *   - Tenant GCS ({tenant}/config/protocols/*.md): 5min TTL per tenant
+ *
  * Each protocol has YAML frontmatter (name, title, description, model, top_k,
  * max_context_tokens, weights) and a template body with {{variables}}.
  *
@@ -15,6 +20,8 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PROTOCOLS_DIR = join(__dirname, '../../assets/protocols');
+
+const GCS_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 
 // ---------------------------------------------------------------------------
 // Frontmatter parser for protocol files
@@ -85,57 +92,180 @@ function parseProtocolFile(content) {
 }
 
 // ---------------------------------------------------------------------------
-// Protocol cache
+// Filesystem cache (loaded once, never expires)
 // ---------------------------------------------------------------------------
 
 /** @type {Map<string, { meta: Object, template: string }>|null} */
-let protocolCache = null;
+let filesystemCache = null;
 
 /**
  * Load all protocol files from assets/protocols/.
- * Cached in memory after first load.
+ * Cached in memory after first load — bundled files never change at runtime.
  *
  * @returns {Map<string, { meta: Object, template: string }>}
  */
-function loadProtocols() {
-  if (protocolCache) return protocolCache;
+function loadFilesystemProtocols() {
+  if (filesystemCache) return filesystemCache;
 
-  protocolCache = new Map();
+  filesystemCache = new Map();
 
   let files;
   try {
     files = readdirSync(PROTOCOLS_DIR).filter(f => f.endsWith('.md'));
   } catch {
     console.error(`Protocols directory not found: ${PROTOCOLS_DIR}`);
-    return protocolCache;
+    return filesystemCache;
   }
 
   for (const file of files) {
     const content = readFileSync(join(PROTOCOLS_DIR, file), 'utf-8');
     const { meta, template } = parseProtocolFile(content);
     const name = meta.name || file.replace('.md', '');
-    protocolCache.set(name, { meta, template });
+    filesystemCache.set(name, { meta, template });
   }
 
-  return protocolCache;
+  return filesystemCache;
+}
+
+// ---------------------------------------------------------------------------
+// GCS protocol loading + caching
+// ---------------------------------------------------------------------------
+
+/** @type {{ data: Map<string, { meta: Object, template: string }>, ts: number }|null} */
+let globalGcsCache = null;
+
+/** @type {Map<string, { data: Map<string, { meta: Object, template: string }>, ts: number }>} */
+const tenantGcsCache = new Map();
+
+/**
+ * Load protocol files from a GCS prefix.
+ * Generic loader — used by both global and tenant GCS layers.
+ *
+ * @param {Bucket} bucket - GCS bucket
+ * @param {string} prefix - GCS prefix (e.g. "config/protocols/" or "{tenant}/config/protocols/")
+ * @returns {Promise<Map<string, { meta: Object, template: string }>>}
+ */
+async function loadGcsProtocols(bucket, prefix) {
+  const protocols = new Map();
+
+  try {
+    const [files] = await bucket.getFiles({ prefix });
+
+    for (const file of files) {
+      if (!file.name.endsWith('.md')) continue;
+
+      const [content] = await file.download();
+      const { meta, template } = parseProtocolFile(content.toString());
+      // Derive name from filename: "config/protocols/distilled.md" -> "distilled"
+      const filename = file.name.split('/').pop();
+      const name = meta.name || filename.replace('.md', '');
+      protocols.set(name, { meta, template });
+    }
+  } catch (err) {
+    console.warn(`[protocols] Failed to load GCS protocols from ${prefix}: ${err.message}`);
+  }
+
+  return protocols;
+}
+
+/**
+ * Load global GCS protocols (config/protocols/*.md) with 5min TTL cache.
+ *
+ * @param {Bucket} bucket - GCS bucket
+ * @returns {Promise<Map<string, { meta: Object, template: string }>>}
+ */
+async function loadGlobalGcsProtocols(bucket) {
+  const now = Date.now();
+  if (globalGcsCache && (now - globalGcsCache.ts) < GCS_CACHE_TTL) {
+    return globalGcsCache.data;
+  }
+
+  const data = await loadGcsProtocols(bucket, 'config/protocols/');
+  globalGcsCache = { data, ts: now };
+  return data;
+}
+
+/**
+ * Load tenant-specific GCS protocols ({tenant}/config/protocols/*.md) with 5min TTL cache.
+ *
+ * @param {Bucket} bucket - GCS bucket
+ * @param {string} tenant - Tenant ID
+ * @returns {Promise<Map<string, { meta: Object, template: string }>>}
+ */
+async function loadTenantGcsProtocols(bucket, tenant) {
+  const now = Date.now();
+  const cached = tenantGcsCache.get(tenant);
+  if (cached && (now - cached.ts) < GCS_CACHE_TTL) {
+    return cached.data;
+  }
+
+  const data = await loadGcsProtocols(bucket, `${tenant}/config/protocols/`);
+  tenantGcsCache.set(tenant, { data, ts: now });
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Public API — all async, accept bucket + tenant
+// ---------------------------------------------------------------------------
+
+/**
+ * Load all protocols with three-layer resolution:
+ * filesystem (base) -> global GCS (overrides) -> tenant GCS (overrides).
+ *
+ * When bucket is null, both GCS layers return empty Maps (filesystem-only mode).
+ *
+ * @param {Bucket|null} bucket - GCS bucket (null for filesystem-only)
+ * @param {string} [tenant] - Tenant ID
+ * @returns {Promise<Map<string, { meta: Object, template: string }>>}
+ */
+async function loadProtocols(bucket, tenant) {
+  const merged = new Map();
+
+  // Layer 1: filesystem (always available)
+  const fs = loadFilesystemProtocols();
+  for (const [name, proto] of fs) {
+    merged.set(name, proto);
+  }
+
+  // Layer 2: global GCS
+  if (bucket) {
+    const global = await loadGlobalGcsProtocols(bucket);
+    for (const [name, proto] of global) {
+      merged.set(name, proto);
+    }
+  }
+
+  // Layer 3: tenant GCS
+  if (bucket && tenant) {
+    const tenantProtos = await loadTenantGcsProtocols(bucket, tenant);
+    for (const [name, proto] of tenantProtos) {
+      merged.set(name, proto);
+    }
+  }
+
+  return merged;
 }
 
 /**
  * Get a single protocol by name.
  * @param {string} name - Protocol name
- * @returns {{ meta: Object, template: string }|null}
+ * @param {Bucket|null} bucket - GCS bucket (null for filesystem-only)
+ * @param {string} [tenant] - Tenant ID
+ * @returns {Promise<{ meta: Object, template: string }|null>}
  */
-function getProtocol(name) {
-  const protocols = loadProtocols();
+async function getProtocol(name, bucket, tenant) {
+  const protocols = await loadProtocols(bucket, tenant);
   return protocols.get(name) || null;
 }
 
 /**
  * List all available protocol names with metadata.
- * @returns {Array<{ name: string, title: string, description: string }>}
+ * @param {Bucket|null} bucket - GCS bucket (null for filesystem-only)
+ * @param {string} [tenant] - Tenant ID
+ * @returns {Promise<Array<{ name: string, title: string, description: string }>>}
  */
-function listProtocols() {
-  const protocols = loadProtocols();
+async function listProtocols(bucket, tenant) {
+  const protocols = await loadProtocols(bucket, tenant);
   return Array.from(protocols.entries()).map(([name, { meta }]) => ({
     name,
     title: meta.title || name,
@@ -187,10 +317,12 @@ function renderTemplate(template, vars) {
  *
  * @param {string} protocolName - Protocol name
  * @param {Object} vars - Template variables
- * @returns {{ rendered: string, meta: Object }|null}
+ * @param {Bucket|null} bucket - GCS bucket (null for filesystem-only)
+ * @param {string} [tenant] - Tenant ID
+ * @returns {Promise<{ rendered: string, meta: Object }|null>}
  */
-function renderProtocol(protocolName, vars) {
-  const protocol = getProtocol(protocolName);
+async function renderProtocol(protocolName, vars, bucket, tenant) {
+  const protocol = await getProtocol(protocolName, bucket, tenant);
   if (!protocol) return null;
 
   const rendered = renderTemplate(protocol.template, vars);
