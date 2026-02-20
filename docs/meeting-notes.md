@@ -105,6 +105,51 @@ import_recording(
 )
 ```
 
+### `ask`
+
+Ask questions about your meetings. Automatically determines whether to use distilled notes or full transcripts based on question semantics. Supports multi-turn conversations via `conversation_id`.
+
+**Parameters:**
+- `question` (required): Your question about meetings
+- `recording_path` (optional): Focus on a specific recording (`YYYY/MM/DD/HHmmss-{id}`)
+- `date_from` (optional): Only consider meetings from this date (`YYYY-MM-DD`)
+- `date_to` (optional): Only consider meetings up to this date (`YYYY-MM-DD`)
+- `participants` (optional): Boost meetings with these participants
+- `conversation_id` (optional): Continue an existing conversation (pass ID from previous response)
+
+**Behavior:**
+- LLM classifies question to determine depth (distilled vs transcript) and calibrate RAG weights
+- 190K token prompt budget (incl. soul, KB, meetings, history): top-ranked meetings get full transcripts, remaining get distilled notes
+- Participant names in question text are auto-detected against the embeddings index
+- Returns grounded answer with meeting citations and a `conversation_id` for follow-ups
+- Uses soul.md as system instruction (same as notes generation)
+- Conversations persisted as NDJSON to `{tenant}/conversations/`
+- Long conversations auto-compact via LLM summarization to stay within token budget
+
+**Examples:**
+- "What did Alice say about the pricing model?" → transcript depth, participant-boosted
+- "What are the open action items from last week?" → distilled depth, temporal-boosted
+- "What decisions were made about the API redesign?" → distilled depth, topic-boosted
+- Follow-up: `ask(question: "Tell me more about decision 2", conversation_id: "chat-...")`
+
+### `list_conversations`
+
+List recent ask-tool conversations for the tenant.
+
+**Parameters:**
+- `limit` (optional, default 20): Max conversations to return
+
+**Returns:** Array of `{id, title, created_at, turn_count, params}`
+
+### `get_conversation`
+
+Get the full Q&A history of a conversation.
+
+**Parameters:**
+- `conversation_id` (required): Conversation ID
+
+**Returns:** Formatted markdown with all questions and answers. Compact lines are excluded — users always see the complete uncompacted history.
+
 ### `list_knowledge_base`
 
 List all knowledge base documents for the tenant.
@@ -292,7 +337,7 @@ remove_knowledge_base_doc(name: "team-roster")
 
 ## Swapping the RAG Implementation
 
-The RAG abstraction layer (`src/mcp/rag.mjs`) exports three public functions:
+The RAG abstraction layer (`src/core/rag.mjs`) exports three public functions:
 
 ```js
 indexMeeting(bucket, tenant, entry, apiKey)    // Generate embedding, upsert into index
@@ -300,7 +345,7 @@ queryRelevantMeetings(bucket, tenant, query, opts, apiKey)  // Hybrid search + f
 removeMeeting(bucket, tenant, path)            // Remove from index
 ```
 
-`server.mjs` and protocol templates call ONLY these functions — never embedding/scoring internals.
+`server.mjs` and other consumers call ONLY these functions — never embedding/scoring internals.
 
 **To swap** (e.g., Vertex AI Vector Search, Pinecone, different embedding model):
 1. Modify only `rag.mjs` internals and `src/utils/embeddings.js`
@@ -341,6 +386,8 @@ RAG retrieval logs per-candidate signal breakdowns with every `generate_notes` c
 
 ## Architecture
 
+### `generate_notes` Flow
+
 ```
 generate_notes(recording_path, protocol)
   |
@@ -373,6 +420,45 @@ generate_notes(recording_path, protocol)
         +-- If distilled: also generate INDEX embedding + upsert
 ```
 
+### `ask` Flow
+
+```
+ask(question, recording_path?, date_from?, date_to?, participants?, conversation_id?)
+  |
+  +-- 0. If conversation_id: load conversation NDJSON, build effective history
+  |     Else: generate new conversation ID
+  |
+  +-- 1. Get known participants from embeddings index
+  |
+  +-- 2. PARALLEL:
+  |     +-- classifyQuestion(): flash-lite classifies depth + calibrates weights
+  |     +-- fetchSoul(): AI personality for systemInstruction
+  |     +-- fetchKnowledgeBase(): tenant KB (cap 50K tokens)
+  |
+  +-- 3. If recording_path: fetch transcript, parse anchor context
+  |
+  +-- 4. Merge participants: params ∪ classified ∪ anchor
+  |
+  +-- 5. queryRelevantMeetings(top_k=50, LLM-calibrated weights)
+  |     +-- dateFrom/dateTo filters applied
+  |
+  +-- 6. Tiered context assembly (190K token budget):
+  |     +-- Pass 1: full transcripts for top results (depth=transcript only)
+  |     +-- Pass 2: distilled notes for remaining (always)
+  |
+  +-- 7. Build prompt with meeting context + KB + rules
+  |
+  +-- 8. If history: autocompact if history exceeds remaining budget
+  |     +-- Compact oldest entries via flash-lite summarization
+  |     +-- Build multi-turn Gemini contents array
+  |
+  +-- 9. Call Gemini (systemInstruction: soul)
+  |
+  +-- 10. Persist: append turn + optional compact line to NDJSON
+  |
+  +-- 11. Return answer + sources + conversation_id
+```
+
 ### Storage Layout
 
 ```
@@ -389,6 +475,9 @@ config/
     principal.md             Human owner profile (reference data)
     project-overview.md
     team-roster.md
+
+{tenant}/conversations/
+  chat-{ts}-{hex}.ndjson             Persisted ask-tool conversations (NDJSON)
 
 {tenant}/recordings/YYYY/MM/DD/HHmmss-{id}/
   video.mp4, audio.mp3, transcript.json, transcript.txt

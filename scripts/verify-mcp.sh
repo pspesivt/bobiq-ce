@@ -221,7 +221,7 @@ if [[ -n "$API_KEY" ]]; then
 
     check "tools/list returns response" "$( [[ -n "$TOOLS_BODY" ]] && echo true || echo false )"
 
-    # All 12 tools must be present
+    # All 13 tools must be present
     check "Has list_recordings tool" "$( contains "$TOOLS_BODY" "list_recordings" && echo true || echo false )"
     check "Has get_transcript tool" "$( contains "$TOOLS_BODY" "get_transcript" && echo true || echo false )"
     check "Has get_metadata tool" "$( contains "$TOOLS_BODY" "get_metadata" && echo true || echo false )"
@@ -234,6 +234,9 @@ if [[ -n "$API_KEY" ]]; then
     check "Has remove_knowledge_base_doc tool" "$( contains "$TOOLS_BODY" "remove_knowledge_base_doc" && echo true || echo false )"
     check "Has import_recording tool" "$( contains "$TOOLS_BODY" "import_recording" && echo true || echo false )"
     check "Has list_protocols tool" "$( contains "$TOOLS_BODY" "list_protocols" && echo true || echo false )"
+    check "Has ask tool" "$( contains "$TOOLS_BODY" '"ask"' && echo true || echo false )"
+    check "Has list_conversations tool" "$( contains "$TOOLS_BODY" "list_conversations" && echo true || echo false )"
+    check "Has get_conversation tool" "$( contains "$TOOLS_BODY" "get_conversation" && echo true || echo false )"
 
     # Count tools (each tool has a "name" field in the tools array)
     TOOL_COUNT=$(echo "$TOOLS_BODY" | python3 -c "
@@ -250,7 +253,7 @@ try:
 except:
     print(0)
 " 2>/dev/null || echo "0")
-    check "Total tool count is 12" "$( [[ "$TOOL_COUNT" == "12" ]] && echo true || echo false )"
+    check "Total tool count is 15" "$( [[ "$TOOL_COUNT" == "15" ]] && echo true || echo false )"
 
     # ── 8. Live Tool Calls ────────────────────────────────
     echo ""
