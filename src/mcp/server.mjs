@@ -14,14 +14,21 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { batchRecognize, convertSttToRecallFormat } from './stt.mjs';
-import { getProtocol, listProtocols } from './protocols.mjs';
+import { batchRecognize, convertSttToRecallFormat } from '../core/stt.mjs';
+import { getProtocol, listProtocols } from '../core/protocols.mjs';
 import {
   listKnowledgeBase,
   addKnowledgeBaseDoc,
   removeKnowledgeBaseDoc,
-} from './rag.mjs';
-import { generateNotes } from './notes.mjs';
+} from '../core/rag.mjs';
+import { generateNotes } from '../core/notes.mjs';
+import {
+  askQuestion,
+  createConversation,
+  continueConversation,
+  listConversations,
+  getConversation,
+} from '../core/chat.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -546,6 +553,7 @@ function createMcpServer() {
       recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
       protocol: z.string().default('detailed-notes').describe('Protocol name (use list_protocols to see available options)'),
       context: z.string().optional().describe('Additional context to include in the prompt'),
+      force: z.boolean().optional().default(false).describe('Regenerate even if notes already exist for this protocol'),
     }),
     async (params) => {
       const tenant = getTenant(params);
@@ -560,6 +568,7 @@ function createMcpServer() {
         protocol,
         context: params.context,
         readGcsText,
+        force: params.force,
       });
 
       if (result.error) {
@@ -832,6 +841,130 @@ function createMcpServer() {
       const tenant = getTenant(params);
       const protocols = await listProtocols(bucket, tenant);
       return jsonResult(protocols);
+    },
+  );
+
+  // ---------- Tool 13: ask ----------
+
+  server.tool(
+    'ask',
+    'Ask a question about your meetings. Automatically determines context depth. Returns grounded answer with citations. Pass conversation_id to continue a previous conversation.',
+    withTenant({
+      question: z.string().describe('Your question about meetings'),
+      recording_path: z.string().optional().describe('Focus on a specific recording (YYYY/MM/DD/HHmmss-{id})'),
+      date_from: z.string().optional().describe('Only consider meetings from this date (YYYY-MM-DD)'),
+      date_to: z.string().optional().describe('Only consider meetings up to this date (YYYY-MM-DD)'),
+      participants: z.array(z.string()).optional().describe('Boost meetings with these participants'),
+      conversation_id: z.string().optional().describe('Continue an existing conversation (pass ID from previous ask response)'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      const geminiApiKey = getGeminiApiKey();
+
+      if (!geminiApiKey) {
+        return textResult('Error: GEMINI_API_KEY not configured.');
+      }
+
+      if (params.recording_path) {
+        validatePath(params.recording_path);
+      }
+
+      const opts = {
+        bucket,
+        tenant,
+        question: params.question,
+        recordingPath: params.recording_path,
+        dateFrom: params.date_from,
+        dateTo: params.date_to,
+        participants: params.participants,
+        geminiApiKey,
+        readGcsText,
+      };
+
+      let result;
+      if (params.conversation_id) {
+        result = await continueConversation({ ...opts, conversationId: params.conversation_id });
+      } else {
+        result = await createConversation(opts);
+      }
+
+      if (result.error) {
+        return textResult(`Error: ${result.error}\n\nDebug log:\n${result.log.join('\n')}`);
+      }
+
+      const output = [result.answer];
+
+      if (result.sources.length > 0) {
+        output.push('');
+        output.push('---');
+        output.push('**Sources:**');
+        for (const s of result.sources) {
+          output.push(`- [${s.title}] (${s.date}) — ${s.path}`);
+        }
+      }
+
+      output.push('');
+      output.push(`_Depth: ${result.depth} | ${result.sources.length} meetings referenced_`);
+      output.push(`_Conversation: ${result.conversationId}_`);
+
+      return textResult(output.join('\n'));
+    },
+  );
+
+  // ---------- Tool 14: list_conversations ----------
+
+  server.tool(
+    'list_conversations',
+    'List recent conversations (ask tool chats). Returns conversation IDs, titles, turn counts.',
+    withTenant({
+      limit: z.number().default(20).describe('Max conversations to return'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      const conversations = await listConversations(bucket, tenant, { limit: params.limit });
+
+      if (conversations.length === 0) {
+        return textResult('No conversations found. Use the ask tool to start a conversation.');
+      }
+
+      return jsonResult(conversations);
+    },
+  );
+
+  // ---------- Tool 15: get_conversation ----------
+
+  server.tool(
+    'get_conversation',
+    'Get the full Q&A history of a conversation. Returns all questions and answers.',
+    withTenant({
+      conversation_id: z.string().describe('Conversation ID (from ask tool response or list_conversations)'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      const conv = await getConversation(bucket, tenant, params.conversation_id);
+
+      if (!conv) {
+        return textResult(`Conversation not found: ${params.conversation_id}`);
+      }
+
+      // Format as readable markdown
+      const output = [`# ${conv.header.title}`, `_Started: ${conv.header.created_at}_`, ''];
+
+      for (const turn of conv.turns) {
+        output.push(`## Q${turn.turn}: ${turn.question}`);
+        output.push('');
+        output.push(turn.answer);
+        if (turn.sources && turn.sources.length > 0) {
+          output.push('');
+          output.push('**Sources:**');
+          for (const s of turn.sources) {
+            output.push(`- [${s.title}] (${s.date}) — ${s.path}`);
+          }
+        }
+        output.push('');
+      }
+
+      return textResult(output.join('\n'));
     },
   );
 

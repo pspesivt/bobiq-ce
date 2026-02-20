@@ -617,7 +617,7 @@ function createLogger(prefix) {
 let notesModule;
 async function loadNotesModule() {
   if (notesModule) return notesModule;
-  notesModule = await import('../src/mcp/notes.mjs');
+  notesModule = await import('../src/core/notes.mjs');
   return notesModule;
 }
 

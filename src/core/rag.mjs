@@ -227,8 +227,12 @@ async function queryRelevantMeetings(bucket, tenant, query, opts, apiKey) {
     return { results: [], log: log.join('\n') };
   }
 
-  // 2. Filter: exclude current + future meetings (path >= currentPath)
-  const candidates = index.entries.filter(e => e.path < query.currentPath);
+  // 2. Filter: exclude current + future meetings (when currentPath provided)
+  let candidates = query.currentPath
+    ? index.entries.filter(e => e.path < query.currentPath)
+    : [...index.entries];
+  if (opts.dateFrom) candidates = candidates.filter(e => e.date.slice(0, 10) >= opts.dateFrom);
+  if (opts.dateTo) candidates = candidates.filter(e => e.date.slice(0, 10) <= opts.dateTo);
   log.push(`[RAG] ${index.entries.length} total entries, ${candidates.length} after temporal filter`);
 
   if (candidates.length === 0) {
@@ -606,6 +610,28 @@ function formatPreviousMeetings(results) {
 }
 
 // ---------------------------------------------------------------------------
+// Public API: getKnownParticipants
+// ---------------------------------------------------------------------------
+
+/**
+ * Get all unique participant names from the embeddings index.
+ *
+ * @param {Bucket} bucket
+ * @param {string} tenant
+ * @returns {Promise<string[]>}
+ */
+async function getKnownParticipants(bucket, tenant) {
+  const { index } = await readIndex(bucket, tenant);
+  const names = new Set();
+  for (const entry of (index.entries || [])) {
+    for (const p of (entry.participants || [])) {
+      if (p) names.add(p);
+    }
+  }
+  return [...names];
+}
+
+// ---------------------------------------------------------------------------
 // Exports
 // ---------------------------------------------------------------------------
 
@@ -621,4 +647,5 @@ export {
   parseTopicsFromOutput,
   formatPreviousMeetings,
   parseFrontmatterFull,
+  getKnownParticipants,
 };
