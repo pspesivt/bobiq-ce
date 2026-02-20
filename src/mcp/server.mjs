@@ -88,15 +88,29 @@ async function loadApiKeys() {
 }
 
 /**
- * Validate Bearer token and return tenant info.
+ * Validate API key and return tenant info.
+ * Checks Authorization: Bearer header first, then ?token= query param.
+ * @param {import('http').IncomingMessage} req
+ * @param {URL} parsedUrl - Pre-parsed request URL
  * @returns {{ tenant: string, label: string }} or null
  */
-async function authenticateRequest(req) {
+async function authenticateRequest(req, parsedUrl) {
+  // 1. Authorization: Bearer header (takes precedence)
   const auth = req.headers.authorization;
-  if (!auth?.startsWith('Bearer ')) return null;
-  const token = auth.slice(7);
-  const keys = await loadApiKeys();
-  return keys.get(token) || null;
+  if (auth?.startsWith('Bearer ')) {
+    const token = auth.slice(7);
+    const keys = await loadApiKeys();
+    return keys.get(token) || null;
+  }
+
+  // 2. ?token= query parameter fallback
+  const token = parsedUrl.searchParams.get('token');
+  if (token) {
+    const keys = await loadApiKeys();
+    return keys.get(token) || null;
+  }
+
+  return null;
 }
 
 // ============================================================================
@@ -1010,15 +1024,17 @@ async function startHttpServer() {
   const sessions = new Map();
 
   const httpServer = createServer(async (req, res) => {
+    const parsedUrl = new URL(req.url, `http://${req.headers.host}`);
+
     // Health check
-    if (req.url === '/health') {
+    if (parsedUrl.pathname === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ status: 'ok', mode: 'http', sessions: sessions.size }));
       return;
     }
 
     // Only handle /mcp endpoint
-    if (req.url !== '/mcp') {
+    if (parsedUrl.pathname !== '/mcp') {
       res.writeHead(404);
       res.end('Not found');
       return;
@@ -1027,7 +1043,7 @@ async function startHttpServer() {
     // Authenticate
     let authInfo;
     try {
-      authInfo = await authenticateRequest(req);
+      authInfo = await authenticateRequest(req, parsedUrl);
     } catch (err) {
       console.error('Auth failed:', err?.message || err);
       res.writeHead(503, { 'Content-Type': 'application/json' });
