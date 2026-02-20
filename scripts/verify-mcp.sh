@@ -139,6 +139,55 @@ check "GET /mcp without key returns 401" "$( [[ "$GET_NO_AUTH" == "401" ]] && ec
 DELETE_NO_AUTH=$(http_code -X DELETE "${URL}/mcp")
 check "DELETE /mcp without key returns 401" "$( [[ "$DELETE_NO_AUTH" == "401" ]] && echo true || echo false )"
 
+# ── 3b. URL Token Auth ────────────────────────────────────
+if [[ -n "$API_KEY" ]]; then
+  echo ""
+  echo "--- URL Token Auth ---"
+
+  # ?token= with valid key returns 200 on initialize
+  URL_TOKEN_INIT_CODE=$(http_code -X POST "${URL}/mcp?token=${API_KEY}" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"verify-url-token","version":"1.0.0"}}}')
+  check "POST /mcp?token=VALID returns 200" "$( [[ "$URL_TOKEN_INIT_CODE" == "200" ]] && echo true || echo false )"
+
+  # ?token= with bad key returns 401
+  URL_BAD_TOKEN_CODE=$(http_code -X POST "${URL}/mcp?token=sk_fake_bogus_key" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"verify-url-token","version":"1.0.0"}}}')
+  check "POST /mcp?token=BOGUS returns 401" "$( [[ "$URL_BAD_TOKEN_CODE" == "401" ]] && echo true || echo false )"
+
+  # Full MCP handshake via ?token= + tool call
+  tmpheaders_url=$(mktemp)
+  URL_TOKEN_INIT_BODY=$(curl -s -D "$tmpheaders_url" \
+    -X POST "${URL}/mcp?token=${API_KEY}" \
+    -H "Content-Type: application/json" \
+    -H "Accept: application/json, text/event-stream" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"verify-url-token-session","version":"1.0.0"}}}' 2>/dev/null || true)
+  URL_TOKEN_HEADERS=$(cat "$tmpheaders_url" 2>/dev/null || true)
+  rm -f "$tmpheaders_url"
+  URL_TOKEN_SESSION=$(echo "$URL_TOKEN_HEADERS" | tr -d '\r' | grep -i '^mcp-session-id:' | head -1 | sed 's/^[^:]*: *//')
+
+  check "URL token initialize returns session ID" "$( [[ -n "$URL_TOKEN_SESSION" ]] && echo true || echo false )"
+  check "URL token initialize returns server info" "$( contains "$URL_TOKEN_INIT_BODY" "schrodinger" && echo true || echo false )"
+
+  if [[ -n "$URL_TOKEN_SESSION" ]]; then
+    # Tool call via URL-token session (use ?token= for ongoing requests too)
+    URL_TOKEN_PROTOCOLS=$(curl -s -X POST "${URL}/mcp?token=${API_KEY}" \
+      -H "Content-Type: application/json" \
+      -H "Accept: application/json, text/event-stream" \
+      -H "Mcp-Session-Id: ${URL_TOKEN_SESSION}" \
+      -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"list_protocols","arguments":{}}}' 2>/dev/null || true)
+    check "URL token session: list_protocols returns content" "$( contains "$URL_TOKEN_PROTOCOLS" "content" && echo true || echo false )"
+    check "URL token session: list_protocols has distilled" "$( contains "$URL_TOKEN_PROTOCOLS" "distilled" && echo true || echo false )"
+
+    # Clean up URL token session
+    curl -s -X DELETE "${URL}/mcp?token=${API_KEY}" \
+      -H "Mcp-Session-Id: ${URL_TOKEN_SESSION}" >/dev/null 2>&1 || true
+  fi
+fi
+
 # ── 4. HTTP method enforcement ──────────────────────────
 echo ""
 echo "--- HTTP Methods ---"
