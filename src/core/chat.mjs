@@ -146,7 +146,7 @@ async function loadConversation(bucket, tenant, id) {
  */
 function buildEffectiveHistory(turns, compacts) {
   if (compacts.length === 0) {
-    return turns.map(t => ({ type: 'turn', question: t.question, answer: t.answer }));
+    return turns.map(t => ({ type: 'turn', question: t.question, answer: t.answer, turnNumber: t.turn }));
   }
 
   // Determine which turns are covered by compacts.
@@ -167,12 +167,17 @@ function buildEffectiveHistory(turns, compacts) {
   const result = [];
 
   // Insert compact summary first (covers earliest turns)
-  result.push({ type: 'compact', summary: latestCompact.summary });
+  // Carry _coveredTurns so compactHistory can merge turn ranges correctly
+  result.push({
+    type: 'compact',
+    summary: latestCompact.summary,
+    _coveredTurns: latestCompact.summarizes_turns || [],
+  });
 
   // Add non-covered turns in order
   for (const t of turns) {
     if (!coveredTurns.has(t.turn)) {
-      result.push({ type: 'turn', question: t.question, answer: t.answer });
+      result.push({ type: 'turn', question: t.question, answer: t.answer, turnNumber: t.turn });
     }
   }
 
