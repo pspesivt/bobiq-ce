@@ -58,8 +58,8 @@ async function execute(recordingPath, options) {
   }
 
   // Dynamic import for ESM modules
-  const { generateNotes } = await import('../mcp/notes.mjs');
-  const { getProtocol } = await import('../mcp/protocols.mjs');
+  const { generateNotes } = await import('../core/notes.mjs');
+  const { getProtocol } = await import('../core/protocols.mjs');
 
   try {
     if (backfill) {

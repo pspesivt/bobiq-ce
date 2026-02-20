@@ -60,7 +60,9 @@ async function generateNotesInternal({
   // Get protocol definition
   const protocolDef = await getProtocol(protocol, bucket, tenant);
   if (!protocolDef) {
-    return { error: `Unknown protocol: ${protocol}` };
+    const available = await listProtocols(bucket, tenant);
+    const names = available.map(p => p.name).join(', ');
+    return { error: `Unknown protocol: "${protocol}". Available: ${names}` };
   }
   const meta = protocolDef.meta;
 

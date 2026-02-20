@@ -51,7 +51,7 @@ async function deleteRecording(bucket, tenant, recordingPath, opts = {}) {
   // Remove from embeddings index (dynamic import for ESM module)
   let embeddingRemoved = false;
   try {
-    const { removeMeeting } = await import('../mcp/rag.mjs');
+    const { removeMeeting } = await import('../core/rag.mjs');
     embeddingRemoved = await removeMeeting(bucket, tenant, recordingPath);
     if (embeddingRemoved) {
       logger.info(`Removed embedding index entry for ${recordingPath}`);
