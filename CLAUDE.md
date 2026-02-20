@@ -7,12 +7,14 @@ Meeting recording bot platform: CLI + Cloud Functions + MCP server. Multi-tenant
 ```
 src/
   index.js                 CLI entrypoint (CJS)
-  mcp/
-    server.mjs             MCP server — 11 tools, dual stdio/http transport (ESM)
+  core/
     notes.mjs              Notes generation pipeline — shared by MCP + CLI (ESM)
-    stt.mjs                Google STT v2 BatchRecognize (ESM)
-    protocols.mjs          Protocol loader + template renderer, GCS-backed with filesystem fallback (ESM)
     rag.mjs                RAG abstraction: indexing, retrieval, knowledge base (ESM)
+    protocols.mjs          Protocol loader + template renderer, GCS-backed with filesystem fallback (ESM)
+    stt.mjs                Google STT v2 BatchRecognize (ESM)
+    chat.mjs               Meeting Q&A: adaptive depth, participant-aware scoring (ESM)
+  mcp/
+    server.mjs             MCP server — 15 tools, dual stdio/http transport (ESM)
   transcript/
     recall-downloader.js   Download recordings from Recall.ai to GCS (CJS)
     transcript-formatter.js Format transcript JSON → transcript.txt with Gemini (CJS)
@@ -35,6 +37,15 @@ docs/                      Documentation
 
 CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs` for ESM. ESM files import CJS modules via `createRequire()`. Never import ESM from CJS.
 
+## Architecture Rules
+
+### `src/core/` vs `src/mcp/` Separation
+
+- `src/core/` — Business logic. Transport-agnostic. Importable from MCP server, CLI commands, Cloud Functions, or any future API layer.
+- `src/mcp/` — MCP transport layer only. `server.mjs` wires tools to core modules. No business logic here.
+
+**Mandatory**: All new business logic goes in `src/core/`. `src/mcp/server.mjs` is a thin adapter — tool definitions that call into `src/core/` exports. If you're writing business logic in `src/mcp/`, you're doing it wrong.
+
 ## MCP Server Tools
 
 | # | Tool | Purpose |
@@ -50,6 +61,10 @@ CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs`
 | 9 | `add_knowledge_base_doc` | Add/update KB document |
 | 10 | `remove_knowledge_base_doc` | Remove KB document |
 | 11 | `import_recording` | Import meeting with pre-existing transcript |
+| 12 | `list_protocols` | List available note generation protocols |
+| 13 | `ask` | Ask questions about meetings with adaptive depth, citations, and multi-turn follow-ups |
+| 14 | `list_conversations` | List recent ask-tool conversations |
+| 15 | `get_conversation` | Get full Q&A history of a conversation |
 
 ## GCS Storage Layout
 
@@ -67,6 +82,8 @@ config/
       principal.md                     Human owner profile (reference data)
       *.md                             Other KB documents
     mcp-api-keys.json                  API keys for HTTP mode auth
+  conversations/
+    chat-{ts}-{hex}.ndjson             Persisted ask-tool conversations (NDJSON)
   recordings/YYYY/MM/DD/HHmmss-{id}/
     video.mp4, audio.mp3
     transcript.json, transcript.txt
