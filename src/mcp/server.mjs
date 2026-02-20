@@ -15,7 +15,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { batchRecognize, convertSttToRecallFormat } from './stt.mjs';
-import { getProtocol } from './protocols.mjs';
+import { getProtocol, listProtocols } from './protocols.mjs';
 import {
   listKnowledgeBase,
   addKnowledgeBaseDoc,
@@ -170,10 +170,11 @@ function withTenant(shape) {
 // MCP SERVER FACTORY
 // ============================================================================
 
-const DOWNLOADABLE_FILES = [
-  'video.mp4', 'audio.mp3', 'transcript.json', 'participants.json', 'transcript.txt',
-  'notes-distilled.md', 'notes-detailed-notes.md', 'notes-executive-summary.md',
+const STATIC_FILES = [
+  'video.mp4', 'audio.mp3',
+  'transcript.json', 'participants.json', 'transcript.txt',
 ];
+const NOTES_PATTERN = /^notes-[a-z0-9-]+\.md$/;
 const UPLOAD_EXTENSIONS = { '.mp4': 'video.mp4', '.webm': 'video.mp4', '.mp3': 'audio.mp3', '.wav': 'audio.mp3', '.m4a': 'audio.mp3', '.ogg': 'audio.mp3' };
 const CONTENT_TYPES = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.ogg': 'audio/ogg' };
 
@@ -304,14 +305,23 @@ function createMcpServer() {
 
   server.tool(
     'get_download_url',
-    'Get a temporary signed download URL for a recording file. URL expires in 15 minutes.',
+    'Get a temporary signed download URL for a recording file. URL expires in 15 minutes. For notes files, use notes-{protocol}.md where protocol is the name used during generation (e.g. notes-distilled.md, notes-deep-notes.md, notes-bullshit.md).',
     withTenant({
       recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
-      filename: z.enum(DOWNLOADABLE_FILES).describe('File to download'),
+      filename: z.string().describe(
+        'Filename to download. Static files: video.mp4, audio.mp3, transcript.json, participants.json, transcript.txt. ' +
+        'Notes files: notes-{protocol}.md where {protocol} matches the protocol name (e.g. notes-distilled.md, notes-detailed-notes.md, notes-executive-summary.md, notes-deep-notes.md, notes-bullshit.md). Any valid protocol name works.'
+      ),
     }),
     async (params) => {
       const tenant = getTenant(params);
       validatePath(params.recording_path);
+
+      // Validate filename: must be a known static file or match notes-{protocol}.md pattern
+      if (!STATIC_FILES.includes(params.filename) && !NOTES_PATTERN.test(params.filename)) {
+        return textResult(`Invalid filename. Use: ${STATIC_FILES.join(', ')}, or notes-{protocol}.md`);
+      }
+
       const prefix = recordingPrefix(tenant, params.recording_path);
       const filePath = `${prefix}${params.filename}`;
 
@@ -531,10 +541,10 @@ function createMcpServer() {
 
   server.tool(
     'generate_notes',
-    'Generate meeting notes using a specified protocol (distilled, detailed-notes, executive-summary). Auto-generates distilled notes as prerequisite. Uses hybrid RAG for context from previous meetings.',
+    'Generate meeting notes using a specified protocol. Auto-generates distilled notes as prerequisite. Uses hybrid RAG for context from previous meetings. Use list_protocols to see available protocols.',
     withTenant({
       recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
-      protocol: z.string().default('detailed-notes').describe('Protocol: distilled, detailed-notes, or executive-summary'),
+      protocol: z.string().default('detailed-notes').describe('Protocol name (use list_protocols to see available options)'),
       context: z.string().optional().describe('Additional context to include in the prompt'),
     }),
     async (params) => {
@@ -809,6 +819,19 @@ function createMcpServer() {
       ];
 
       return jsonResult(result);
+    },
+  );
+
+  // ---------- Tool 12: list_protocols ----------
+
+  server.tool(
+    'list_protocols',
+    'List all available note generation protocols with their names, titles, and descriptions.',
+    withTenant({}),
+    async (params) => {
+      const tenant = getTenant(params);
+      const protocols = await listProtocols(bucket, tenant);
+      return jsonResult(protocols);
     },
   );
 
