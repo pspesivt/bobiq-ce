@@ -136,6 +136,16 @@ print(f'  b64_data length = {len(b64)}')
 echo ""
 
 # ---------------------------------------------------------------------------
+# Step 1b: Upload bot config to GCS
+# ---------------------------------------------------------------------------
+echo "--- Step 1b: Upload bot config to GCS ---"
+GCS_BOT_CONFIG_PATH="gs://$GCS_BUCKET_NAME/$SLUG/config/bot-setup.json"
+gcloud storage cp "$BOT_SETUP_FILE" "$GCS_BOT_CONFIG_PATH" --quiet
+echo "  Uploaded to $GCS_BOT_CONFIG_PATH"
+
+echo ""
+
+# ---------------------------------------------------------------------------
 # Step 2: Register in tenants.json (GCS)
 # ---------------------------------------------------------------------------
 echo "--- Step 2: Register in GCS tenants.json ---"

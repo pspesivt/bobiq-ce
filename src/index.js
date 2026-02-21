@@ -168,6 +168,20 @@ program
     await execute(recordingPaths, options);
   });
 
+// Update bot configuration
+program
+  .command('bot-config <json-file>')
+  .description('Update bot configuration by merging a JSON file into GCS config')
+  .option('--tenant <id>', 'Tenant identifier', 'myco')
+  .option('--image <path>', 'JPG image file for bot avatar')
+  .option('--bucket <name>', 'Override GCS bucket', getGcsBucket())
+  .option('--dry-run', 'Preview changes without saving')
+  .option('--verbose', 'Enable debug logging')
+  .action(async (jsonFile, options) => {
+    const { execute } = require('./commands/bot-config');
+    await execute(jsonFile, options);
+  });
+
 // Parse arguments
 program.parse(process.argv);
 

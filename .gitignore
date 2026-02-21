@@ -25,8 +25,10 @@ npm-debug.log*
 !package.json
 !package-lock.json
 !assets/*.json
+assets/bot-setup.*.json
 
 # Auto-generated calendar config scripts (contain API keys)
 scripts/.patch-calendar-*
 tenant-keys.txt
 .sandbox/
+.claude/plans/*
