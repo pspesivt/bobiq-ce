@@ -286,6 +286,7 @@ if [[ -n "$API_KEY" ]]; then
     check "Has ask tool" "$( contains "$TOOLS_BODY" '"ask"' && echo true || echo false )"
     check "Has list_conversations tool" "$( contains "$TOOLS_BODY" "list_conversations" && echo true || echo false )"
     check "Has get_conversation tool" "$( contains "$TOOLS_BODY" "get_conversation" && echo true || echo false )"
+    check "Has update_bot_image tool" "$( contains "$TOOLS_BODY" "update_bot_image" && echo true || echo false )"
 
     # Count tools (each tool has a "name" field in the tools array)
     TOOL_COUNT=$(echo "$TOOLS_BODY" | python3 -c "
@@ -302,7 +303,7 @@ try:
 except:
     print(0)
 " 2>/dev/null || echo "0")
-    check "Total tool count is 15" "$( [[ "$TOOL_COUNT" == "15" ]] && echo true || echo false )"
+    check "Total tool count is 16" "$( [[ "$TOOL_COUNT" == "16" ]] && echo true || echo false )"
 
     # ── 8. Live Tool Calls ────────────────────────────────
     echo ""
