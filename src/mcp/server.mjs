@@ -1011,8 +1011,9 @@ function createSession(sessions, sessionId) {
   transport.onclose = () => {
     const id = transport.sessionId;
     if (id && sessions.has(id)) {
-      sessions.get(id).mcpServer.close().catch(() => {});
-      sessions.delete(id);
+      const { mcpServer } = sessions.get(id);
+      sessions.delete(id);  // Remove FIRST to break close→onclose→close recursion
+      mcpServer.close().catch(() => {});
     }
   };
 
@@ -1202,13 +1203,12 @@ async function startHttpServer() {
       }
 
     } else if (req.method === 'DELETE') {
-      // Session termination
+      // Session termination — transport.close() fires onclose which handles
+      // sessions map cleanup + mcpServer.close(). Don't double-close.
       const sessionId = req.headers['mcp-session-id'];
       if (sessionId && sessions.has(sessionId)) {
-        const { transport, mcpServer } = sessions.get(sessionId);
+        const { transport } = sessions.get(sessionId);
         await transport.close();
-        await mcpServer.close().catch(() => {});
-        sessions.delete(sessionId);
         res.writeHead(200);
         res.end();
       } else {

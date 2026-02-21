@@ -116,6 +116,7 @@ async function fetchRecording(apiKey, baseUrl, recordingId) {
     },
   });
 
+  if (response.status === 404) return null;  // Recording deleted/expired
   if (!response.ok) {
     throw new Error(`Fetch recording failed: ${response.status}`);
   }
@@ -228,6 +229,10 @@ async function handleRecallWebhook(req, res) {
  */
 async function handleRecordingDone(recordingId, { config, baseUrl, bucket, logger }) {
   const recording = await fetchRecording(config.recallApiKey, baseUrl, recordingId);
+  if (!recording) {
+    logger.warn(`Recording ${recordingId} not found (404) — skipping`);
+    return;
+  }
 
   const needsTranscription = recallTranscriber.checkNeedsTranscription(recording);
   if (needsTranscription) {
@@ -257,6 +262,10 @@ async function handleRecordingDone(recordingId, { config, baseUrl, bucket, logge
  */
 async function handleTranscriptDone(recordingId, { config, baseUrl, bucket, logger }) {
   const recording = await fetchRecording(config.recallApiKey, baseUrl, recordingId);
+  if (!recording) {
+    logger.warn(`Recording ${recordingId} not found (404) — skipping`);
+    return;
+  }
 
   // Fetch bot details early to resolve tenant
   const botId = recording.bot?.id;
