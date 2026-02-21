@@ -60,10 +60,11 @@ async function execute(recordingPath, options) {
   // Dynamic import for ESM modules
   const { generateNotes } = await import('../core/notes.mjs');
   const { getProtocol } = await import('../core/protocols.mjs');
+  const { listSubdirs } = await import('../core/recordings.mjs');
 
   try {
     if (backfill) {
-      await executeBackfill({ bucket, tenant, geminiApiKey, dryRun, force, json, logger, readGcsText, generateNotes });
+      await executeBackfill({ bucket, tenant, geminiApiKey, dryRun, force, json, logger, readGcsText, generateNotes, listSubdirs });
     } else {
       if (!recordingPath) {
         console.error('Error: recording-path required (or use --backfill)');
@@ -200,7 +201,7 @@ async function executeSingle({
 // ---------------------------------------------------------------------------
 
 async function executeBackfill({
-  bucket, tenant, geminiApiKey, dryRun, force, json, logger, readGcsText, generateNotes,
+  bucket, tenant, geminiApiKey, dryRun, force, json, logger, readGcsText, generateNotes, listSubdirs,
 }) {
   logger.info(`Bucket: ${bucket.name}`);
   logger.info(`Tenant: ${tenant}`);
@@ -213,7 +214,7 @@ async function executeBackfill({
   const prefix = `${tenant}/recordings/`;
 
   // Walk year/month/day/recording levels using delimiter
-  const recordings = await listAllRecordings(bucket, prefix);
+  const recordings = await listAllRecordings(bucket, prefix, listSubdirs);
 
   // Filter: has transcript.txt
   const withTranscript = [];
@@ -363,8 +364,12 @@ async function executeBackfill({
  * List all recording paths under a tenant prefix.
  * Walks year/month/day levels to find recording directories.
  * Returns array of paths like "2026/02/15/140000-abc123".
+ *
+ * @param {Bucket} bucket
+ * @param {string} prefix - GCS prefix ({tenant}/recordings/)
+ * @param {Function} listSubdirs - Imported from src/core/recordings.mjs
  */
-async function listAllRecordings(bucket, prefix) {
+async function listAllRecordings(bucket, prefix, listSubdirs) {
   const recordings = [];
 
   // List years
@@ -386,23 +391,6 @@ async function listAllRecordings(bucket, prefix) {
   }
 
   return recordings;
-}
-
-/**
- * List immediate subdirectory names under a GCS prefix.
- */
-async function listSubdirs(bucket, prefix) {
-  const [, , apiResponse] = await bucket.getFiles({
-    prefix,
-    delimiter: '/',
-    autoPaginate: false,
-  });
-  const prefixes = apiResponse.prefixes || [];
-  return prefixes.map(p => {
-    // Strip parent prefix and trailing /
-    const relative = p.replace(prefix, '').replace(/\/$/, '');
-    return relative;
-  });
 }
 
 /**

@@ -22,6 +22,7 @@ import {
   removeKnowledgeBaseDoc,
 } from '../core/rag.mjs';
 import { generateNotes } from '../core/notes.mjs';
+import { updateBotImage } from '../core/bot-config.mjs';
 import {
   askQuestion,
   createConversation,
@@ -29,6 +30,7 @@ import {
   listConversations,
   getConversation,
 } from '../core/chat.mjs';
+import { listRecordings } from '../core/recordings.mjs';
 
 const require = createRequire(import.meta.url);
 
@@ -216,62 +218,28 @@ function createMcpServer() {
 
   server.tool(
     'list_recordings',
-    'List meeting recordings. Filter by date (YYYY, YYYY-MM, or YYYY-MM-DD). Returns recording paths with dates.',
+    'List meeting recordings. Filter by date (YYYY, YYYY-MM, YYYY-MM-DD) or date range (date_from/date_to). Returns flat list with inline metadata (title, participants, duration, summary, artifacts). Set include_metadata=false for paths only.',
     withTenant({
       date: z.string().optional().describe('Filter: YYYY, YYYY-MM, or YYYY-MM-DD'),
+      date_from: z.string().optional().describe('Range start YYYY-MM-DD (inclusive). Requires date_from if date_to is set.'),
+      date_to: z.string().optional().describe('Range end YYYY-MM-DD (inclusive). Defaults to today if omitted with date_from.'),
       limit: z.number().default(20).describe('Max results to return'),
+      include_metadata: z.boolean().default(true).describe('Include title, participants, duration, summary, artifacts per recording'),
     }),
     async (params) => {
       const tenant = getTenant(params);
-      let prefix = `${tenant}/recordings/`;
-      if (params.date) {
-        // Normalize date to path prefix: 2026 -> 2026/, 2026-02 -> 2026/02/, 2026-02-15 -> 2026/02/15/
-        prefix += params.date.replace(/-/g, '/') + '/';
-      }
-
-      // Use delimiter-based listing to get "directory" prefixes without scanning every file
-      const [, , apiResponse] = await bucket.getFiles({
-        prefix,
-        delimiter: '/',
-        autoPaginate: false,
-      });
-
-      // apiResponse.prefixes contains subdirectory-like prefixes
-      let prefixes = apiResponse.prefixes || [];
-
-      // If we're at the recording level (4 path segments under tenant), return those
-      // Otherwise recurse into subdirectories
-      // Path structure: {tenant}/recordings/YYYY/MM/DD/HHmmss-{id}/
-      const depth = prefix.replace(/\/$/, '').split('/').length; // tenant/recordings = 2, +YYYY = 3, +MM = 4, +DD = 5
-
-      if (depth < 5) {
-        // We're above the day level — list subdirectories
-        const dirs = prefixes.slice(0, params.limit).map(p => {
-          const relative = p.replace(`${tenant}/recordings/`, '').replace(/\/$/, '');
-          return relative;
+      try {
+        const result = await listRecordings(bucket, tenant, {
+          date: params.date,
+          dateFrom: params.date_from,
+          dateTo: params.date_to,
+          limit: params.limit,
+          includeMetadata: params.include_metadata,
         });
-        return jsonResult({
-          level: depth <= 2 ? 'years' : depth === 3 ? 'months' : 'days',
-          prefix: prefix.replace(`${tenant}/recordings/`, ''),
-          items: dirs,
-          count: dirs.length,
-          total_available: prefixes.length,
-        });
+        return jsonResult(result);
+      } catch (err) {
+        return textResult(`Error: ${err.message}`);
       }
-
-      // At day level — list actual recordings
-      const recordings = prefixes.slice(0, params.limit).map(p => {
-        const relative = p.replace(`${tenant}/recordings/`, '').replace(/\/$/, '');
-        return relative;
-      });
-
-      return jsonResult({
-        level: 'recordings',
-        prefix: prefix.replace(`${tenant}/recordings/`, ''),
-        items: recordings,
-        count: recordings.length,
-        total_available: prefixes.length,
-      });
     },
   );
 
@@ -979,6 +947,30 @@ function createMcpServer() {
       }
 
       return textResult(output.join('\n'));
+    },
+  );
+
+  // ---------- Tool 16: update_bot_image ----------
+
+  server.tool(
+    'update_bot_image',
+    'Update the bot avatar image. Accepts base64-encoded JPEG data.',
+    withTenant({
+      b64_data: z.string().describe('Base64-encoded JPEG image data'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+
+      // Validate: minimum length and JPEG base64 signature
+      if (!params.b64_data || params.b64_data.length < 100) {
+        return textResult('Error: b64_data too short — provide a valid base64-encoded JPEG.');
+      }
+      if (!params.b64_data.startsWith('/9j/')) {
+        return textResult('Error: b64_data does not start with /9j/ (JPEG base64 signature). Provide valid JPEG data.');
+      }
+
+      const { byteSize } = await updateBotImage(bucket, tenant, params.b64_data);
+      return textResult(`Bot image updated for tenant "${tenant}". Image size: ${byteSize} chars base64.`);
     },
   );
 
