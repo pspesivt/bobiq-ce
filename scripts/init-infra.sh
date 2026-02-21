@@ -327,7 +327,7 @@ echo "--- Seed config/tenants.json ---"
 if gcloud storage cat "gs://$GCS_BUCKET_NAME/config/tenants.json" &>/dev/null; then
   echo -e "  ${GREEN}✓${NC} config/tenants.json already exists in GCS"
 else
-  SEED_FILE="$PROJECT_ROOT/assets/tenants.json"
+  SEED_FILE="$PROJECT_ROOT/assets/tenants.example.json"
   if [[ -f "$SEED_FILE" ]]; then
     echo -n "  Uploading seed tenants.json..."
     gcloud storage cp "$SEED_FILE" "gs://$GCS_BUCKET_NAME/config/tenants.json" --quiet
