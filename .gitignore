@@ -32,3 +32,4 @@ scripts/.patch-calendar-*
 tenant-keys.txt
 .sandbox/
 .claude/plans/*
+.claude/skills/*
