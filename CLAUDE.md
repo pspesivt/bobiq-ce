@@ -10,12 +10,13 @@ src/
   core/
     bot-config.mjs         Bot config CRUD: GCS-first with filesystem fallback (ESM)
     notes.mjs              Notes generation pipeline — shared by MCP + CLI (ESM)
-    rag.mjs                RAG abstraction: indexing, retrieval, knowledge base (ESM)
+    rag.mjs                RAG abstraction: indexing, retrieval, knowledge base, LLM-routed ingestion (ESM)
+    reindex.mjs            Rebuild embeddings index + backfill topics into frontmatter (ESM)
     protocols.mjs          Protocol loader + template renderer, GCS-backed with filesystem fallback (ESM)
     stt.mjs                Google STT v2 BatchRecognize (ESM)
     chat.mjs               Meeting Q&A: adaptive depth, participant-aware scoring (ESM)
   mcp/
-    server.mjs             MCP server — 16 tools, dual stdio/http transport (ESM)
+    server.mjs             MCP server — 18 tools, dual stdio/http transport (ESM)
   transcript/
     recall-downloader.js   Download recordings from Recall.ai to GCS (CJS)
     transcript-formatter.js Format transcript JSON → transcript.txt with Gemini (CJS)
@@ -25,7 +26,7 @@ src/
     embeddings.js          Embedding generation, similarity scoring, hybrid RAG utils (CJS)
 assets/
   protocols/               Meeting notes protocol templates (bundled fallback; runtime loads from GCS)
-    distilled.md           Foundation: compressed notes + topic extraction
+    distilled.md           Foundation: compressed notes
     detailed-notes.md      6-step exhaustive notes
     executive-summary.md   One-page summary
   tenants.example.json     Template/seed for init-infra.sh (runtime config in GCS)
@@ -58,15 +59,17 @@ CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs`
 | 5 | `create_upload_url` | Signed upload URL for recording files |
 | 6 | `process_upload` | STT v2 transcription + formatting pipeline |
 | 7 | `generate_notes` | Meeting notes generation with hybrid RAG |
-| 8 | `list_knowledge_base` | List tenant KB documents |
-| 9 | `add_knowledge_base_doc` | Add/update KB document |
-| 10 | `remove_knowledge_base_doc` | Remove KB document |
-| 11 | `import_recording` | Import meeting with pre-existing transcript |
-| 12 | `list_protocols` | List available note generation protocols |
-| 13 | `ask` | Ask questions about meetings with adaptive depth, citations, and multi-turn follow-ups |
-| 14 | `list_conversations` | List recent ask-tool conversations |
-| 15 | `get_conversation` | Get full Q&A history of a conversation |
-| 16 | `update_bot_image` | Update bot avatar with base64 JPEG |
+| 8 | `list_knowledge_base` | List tenant KB documents with full content |
+| 9 | `get_knowledge_base_doc` | Get a single KB document by name |
+| 10 | `add_knowledge_base_doc` | Add/update KB document |
+| 11 | `remove_knowledge_base_doc` | Remove KB document |
+| 12 | `ingest_knowledge_base` | LLM-routed KB ingestion: classifies info and merges into existing doc or creates new one |
+| 13 | `import_recording` | Import meeting with pre-existing transcript |
+| 14 | `list_protocols` | List available note generation protocols |
+| 15 | `ask` | Ask questions about meetings with adaptive depth, citations, and multi-turn follow-ups |
+| 16 | `list_conversations` | List recent ask-tool conversations |
+| 17 | `get_conversation` | Get full Q&A history of a conversation |
+| 18 | `update_bot_image` | Update bot avatar with base64 JPEG |
 
 ## GCS Storage Layout
 
@@ -89,7 +92,7 @@ config/
     chat-{ts}-{hex}.ndjson             Persisted ask-tool conversations (NDJSON)
   recordings/YYYY/MM/DD/HHmmss-{id}/
     video.mp4, audio.mp3
-    transcript.json, transcript.txt
+    transcript.json, transcript.txt     (frontmatter includes topics: [...])
     metadata.json, participants.json
     notes-distilled.md                 Distilled meeting notes
     notes-detailed-notes.md            Detailed meeting notes

@@ -8,14 +8,16 @@ Three protocols produce different outputs from the same meeting transcript:
 
 | Protocol | Purpose | Output Length | RAG Top-K |
 |----------|---------|--------------|-----------|
-| `distilled` | Compressed structured notes + topic extraction | Short (~500-1000 words) | 10 |
+| `distilled` | Compressed structured notes | Short (~500-1000 words) | 10 |
 | `detailed-notes` | Exhaustive 6-step meeting notes | Long (~2000-5000 words) | 20 |
 | `executive-summary` | One-page summary for non-attendees | Short (~300-500 words) | 5 |
 
 **`distilled` is the foundation layer.** It serves triple duty:
 1. Standalone compressed notes
-2. Embedding source for RAG index (richer semantics than title+summary alone)
+2. Embedding source for RAG index (enriched with topic keywords from transcript frontmatter)
 3. Compact context injected into other protocols
+
+**Topics are metadata, not protocol output.** Topics are extracted during transcript formatting (`generateMetadata()`) and stored in the transcript.txt YAML frontmatter — alongside title, summary, and languages. The distilled protocol no longer extracts topics; it produces notes only. Topics from frontmatter are used for RAG scoring and vocabulary consistency across meetings.
 
 When you request `detailed-notes` or `executive-summary`, `distilled` is auto-generated as a prerequisite if it doesn't exist.
 
@@ -25,7 +27,7 @@ Notes are generated automatically whenever `transcript.txt` is written to GCS, v
 
 **Trigger**: GCS `object.finalize` on `*/recordings/*/transcript.txt` files.
 
-**Always generated**: `distilled` — foundation notes + topic extraction + RAG embedding. Cannot be disabled.
+**Always generated**: `distilled` — foundation notes + RAG embedding. Cannot be disabled. (Topics are extracted at the transcript formatting stage, not during distilled generation.)
 
 **Per-tenant config**: Additional protocols controlled by `auto_notes` in GCS `config/tenants.json`:
 ```json
@@ -62,7 +64,7 @@ Generate meeting notes using a specified protocol.
 
 **Behavior:**
 - Auto-generates `distilled` as prerequisite (if missing and protocol != `distilled`)
-- Extracts topics from distilled output
+- Reads topics from transcript.txt frontmatter (extracted during formatting)
 - Generates embedding and upserts into embeddings index
 - Saves `notes-{protocol}.md` to the recording's GCS directory
 - Idempotent: skips any artifact that already exists
@@ -175,7 +177,7 @@ Remove a knowledge base document.
 
 ### `distilled`
 
-Ultra-compressed structured notes. Output starts with a `<topics>` block for automatic topic extraction, followed by bullet-point notes grouped by topic.
+Ultra-compressed structured notes grouped by topic. Notes-only output (no topic extraction — topics are sourced from transcript.txt frontmatter).
 
 Rules: abbreviations, notation (`->` `@` `//`), `[MM:SS]` timestamps, topic-grouped, zero filler.
 
@@ -395,7 +397,8 @@ generate_notes(recording_path, protocol)
   |
   +-- 2. PREREQUISITE (if protocol != "distilled"):
   |     +-- If notes-distilled.md missing -> generate distilled (recursive)
-  |     +-- Generate INDEX embedding from title + summary + distilled
+  |     +-- Read topics from transcript.txt frontmatter
+  |     +-- Generate INDEX embedding from title + topics + summary + distilled
   |     +-- Upsert into embeddings-index.json (optimistic concurrency)
   |
   +-- 3. Fetch soul.md -> Gemini systemInstruction (all protocols)
@@ -417,7 +420,7 @@ generate_notes(recording_path, protocol)
   |     +-- contents: rendered protocol template
   |
   +-- 8. Save notes-{protocol}.md to GCS
-        +-- If distilled: also generate INDEX embedding + upsert
+        +-- If distilled: also generate INDEX embedding (title + topics + summary + notes) + upsert
 ```
 
 ### `ask` Flow
@@ -428,18 +431,20 @@ ask(question, recording_path?, date_from?, date_to?, participants?, conversation
   +-- 0. If conversation_id: load conversation NDJSON, build effective history
   |     Else: generate new conversation ID
   |
-  +-- 1. Get known participants from embeddings index
+  +-- 1. Get known vocabulary (participants + topics) from embeddings index
   |
   +-- 2. PARALLEL:
-  |     +-- classifyQuestion(): flash-lite classifies depth + calibrates weights
+  |     +-- classifyQuestion(): flash-lite classifies depth + calibrates weights + extracts topics from vocabulary
   |     +-- fetchSoul(): AI personality for systemInstruction
   |     +-- fetchKnowledgeBase(): tenant KB (cap 50K tokens)
   |
-  +-- 3. If recording_path: fetch transcript, parse anchor context
+  +-- 3. If recording_path: fetch transcript, parse anchor context (participants + topics from frontmatter)
   |
   +-- 4. Merge participants: params ∪ classified ∪ anchor
   |
-  +-- 5. queryRelevantMeetings(top_k=50, LLM-calibrated weights)
+  +-- 5. Merge topics: anchor ∪ LLM-extracted → queryRelevantMeetings
+  |
+  +-- 6. queryRelevantMeetings(top_k=50, LLM-calibrated weights, merged topics)
   |     +-- dateFrom/dateTo filters applied
   |
   +-- 6. Tiered context assembly (190K token budget):
@@ -488,7 +493,7 @@ config/
 
 ### Two Embedding Contexts
 
-- **Query embedding**: `title + summary` — available before distilled notes exist. Task type: `RETRIEVAL_QUERY`
-- **Index embedding**: `title + summary + distilled notes` — richer, stored for future queries. Task type: `RETRIEVAL_DOCUMENT`
+- **Query embedding**: `title + summary` (or question text for ask tool) — available before distilled notes exist. Task type: `RETRIEVAL_QUERY`
+- **Index embedding**: `title + topics + summary + distilled notes` — enriched with topic keywords so the embedding captures topic semantics. Task type: `RETRIEVAL_DOCUMENT`
 
 This asymmetry is intentional: the index has richer embeddings while queries use the best available signal at query time.

@@ -18,8 +18,11 @@ import { batchRecognize, convertSttToRecallFormat } from '../core/stt.mjs';
 import { getProtocol, listProtocols } from '../core/protocols.mjs';
 import {
   listKnowledgeBase,
+  getKnowledgeBaseDoc,
   addKnowledgeBaseDoc,
   removeKnowledgeBaseDoc,
+  ingestKnowledgeBase,
+  getKnownVocabulary,
 } from '../core/rag.mjs';
 import { generateNotes } from '../core/notes.mjs';
 import { updateBotImage } from '../core/bot-config.mjs';
@@ -594,12 +597,32 @@ function createMcpServer() {
 
       return jsonResult({
         count: docs.length,
-        documents: docs.map(d => ({ name: d.name, content_preview: d.content.slice(0, 200) })),
+        documents: docs.map(d => ({ name: d.name, content: d.content })),
       });
     },
   );
 
-  // ---------- Tool 9: add_knowledge_base_doc ----------
+  // ---------- Tool 9: get_knowledge_base_doc ----------
+
+  server.tool(
+    'get_knowledge_base_doc',
+    'Get a single knowledge base document by name. Returns the full document content.',
+    withTenant({
+      name: z.string().describe('Document name (e.g. "soul", "project-overview")'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      const doc = await getKnowledgeBaseDoc(bucket, tenant, params.name);
+
+      if (!doc) {
+        return textResult(`Document "${params.name}" not found.`);
+      }
+
+      return jsonResult(doc);
+    },
+  );
+
+  // ---------- Tool 10: add_knowledge_base_doc ----------
 
   server.tool(
     'add_knowledge_base_doc',
@@ -615,7 +638,7 @@ function createMcpServer() {
     },
   );
 
-  // ---------- Tool 10: remove_knowledge_base_doc ----------
+  // ---------- Tool 11: remove_knowledge_base_doc ----------
 
   server.tool(
     'remove_knowledge_base_doc',
@@ -631,7 +654,47 @@ function createMcpServer() {
     },
   );
 
-  // ---------- Tool 11: import_recording ----------
+  // ---------- Tool 12: ingest_knowledge_base ----------
+
+  server.tool(
+    'ingest_knowledge_base',
+    'Add information to the knowledge base using LLM routing. Automatically classifies the info and updates/creates one or more documents to keep the KB well-structured and deduplicated.',
+    withTenant({
+      info: z.string().describe('Information to add to the knowledge base'),
+    }),
+    async (params) => {
+      const tenant = getTenant(params);
+      const geminiApiKey = getGeminiApiKey();
+
+      if (!geminiApiKey) {
+        return textResult('Error: GEMINI_API_KEY not configured.');
+      }
+
+      const result = await ingestKnowledgeBase(bucket, tenant, params.info, geminiApiKey);
+
+      if (result.error) {
+        return textResult(`Error: ${result.error}`);
+      }
+
+      if (result.operations.length === 0) {
+        return textResult('No changes needed — the information is already covered by existing documents.');
+      }
+
+      const errors = result.operations.filter(op => op.error);
+      return jsonResult({
+        operations: result.operations.map(op => ({
+          action: op.action,
+          document: op.name,
+          reason: op.reason,
+          ...(op.error ? { error: op.error } : {}),
+        })),
+        summary: `${result.operations.length} operation(s): ${result.operations.map(op => `${op.action} "${op.name}"`).join(', ')}`,
+        ...(errors.length > 0 ? { errors: `${errors.length} operation(s) had errors` } : {}),
+      });
+    },
+  );
+
+  // ---------- Tool 13: import_recording ----------
 
   server.tool(
     'import_recording',
@@ -688,6 +751,8 @@ function createMcpServer() {
       let summary = params.summary;
       let aiGenerated = false;
       let detectedLanguages = [];
+      let aiTopics = [];
+      let aiParticipants = [];
 
       const needsAi = !title || !summary;
       if (needsAi) {
@@ -697,11 +762,26 @@ function createMcpServer() {
             const { GoogleGenAI } = require('@google/genai');
             const ai = new GoogleGenAI({ apiKey: geminiApiKey });
             const modelName = getGeminiModelName();
-            const meta = await generateMetadata(params.transcript, ai, modelName, console);
+
+            // Load vocabulary for topic/participant coherence
+            let vocab = { topics: [], participants: [] };
+            try {
+              vocab = await getKnownVocabulary(bucket, tenant);
+            } catch (vocabErr) {
+              console.warn('Failed to load vocabulary:', vocabErr.message);
+            }
+
+            const meta = await generateMetadata(params.transcript, ai, modelName, console, {
+              knownTopics: vocab.topics,
+              knownParticipants: vocab.participants,
+            });
             if (!title) title = meta.title;
             if (!summary) summary = meta.summary;
             aiGenerated = meta.aiGenerated;
             detectedLanguages = meta.languages || [];
+            // Store topics and AI participants for frontmatter
+            aiTopics = meta.topics || [];
+            aiParticipants = meta.participants || [];
           } catch (err) {
             console.warn('Gemini metadata extraction failed:', err.message);
           }
@@ -720,6 +800,16 @@ function createMcpServer() {
       const platform = parseMeetingPlatform(params.meeting_url);
       const participantList = (params.participants || []).map(name => ({ name, isHost: false }));
 
+      // Merge AI-detected participants with user-provided list
+      if (aiParticipants.length > 0) {
+        const existingNames = new Set(participantList.map(p => p.name.toLowerCase()));
+        for (const aiName of aiParticipants) {
+          if (!existingNames.has(aiName.toLowerCase())) {
+            participantList.push({ name: aiName, isHost: false });
+          }
+        }
+      }
+
       const frontmatter = buildFrontmatter({
         title,
         slug: slugify(title),
@@ -727,6 +817,7 @@ function createMcpServer() {
         date: meetingDate.toISOString(),
         duration: params.duration || 'Unknown',
         languages,
+        topics: aiTopics,
         participants: participantList,
         summary,
         aiGenerated,
@@ -813,7 +904,7 @@ function createMcpServer() {
     },
   );
 
-  // ---------- Tool 12: list_protocols ----------
+  // ---------- Tool 14: list_protocols ----------
 
   server.tool(
     'list_protocols',
@@ -826,7 +917,7 @@ function createMcpServer() {
     },
   );
 
-  // ---------- Tool 13: ask ----------
+  // ---------- Tool 15: ask ----------
 
   server.tool(
     'ask',
@@ -893,7 +984,7 @@ function createMcpServer() {
     },
   );
 
-  // ---------- Tool 14: list_conversations ----------
+  // ---------- Tool 16: list_conversations ----------
 
   server.tool(
     'list_conversations',
@@ -913,7 +1004,7 @@ function createMcpServer() {
     },
   );
 
-  // ---------- Tool 15: get_conversation ----------
+  // ---------- Tool 17: get_conversation ----------
 
   server.tool(
     'get_conversation',
@@ -950,7 +1041,7 @@ function createMcpServer() {
     },
   );
 
-  // ---------- Tool 16: update_bot_image ----------
+  // ---------- Tool 18: update_bot_image ----------
 
   server.tool(
     'update_bot_image',

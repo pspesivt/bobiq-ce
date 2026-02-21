@@ -96,6 +96,7 @@ Recall.ai webhook (transcript.done)
   → format with Gemini → transcript.txt written to GCS → delete from Recall
   → GCS object.finalize triggers generateNotesOnTranscript
     → distilled notes (always) + tenant-configured protocols + RAG indexing
+    (topics extracted during transcript formatting, not distilled generation)
 
 Cloud Scheduler (every 4 hours)
   → processNewRecordings: catch missed recordings, resolve tenant per bot, process up to 20
@@ -125,7 +126,7 @@ State is tracked by GCS file presence: if `transcript.txt` exists in the recordi
 When any pipeline writes `transcript.txt` to GCS, a separate Cloud Function (`generateNotesOnTranscript`) fires automatically via Eventarc GCS `object.finalize` trigger.
 
 **What it generates:**
-- `distilled` notes (always, hardcoded) — foundation notes + topic extraction + RAG embedding
+- `distilled` notes (always, hardcoded) — foundation notes + RAG embedding (topics extracted during transcript formatting)
 - Additional protocols from tenant config (`auto_notes` in `tenants.json`)
 
 **Tenant configuration** (GCS `config/tenants.json`, loaded at runtime with 5min cache):

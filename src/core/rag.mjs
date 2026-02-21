@@ -11,6 +11,7 @@
  */
 
 import { createRequire } from 'node:module';
+import { GoogleGenAI } from '@google/genai';
 
 const require = createRequire(import.meta.url);
 const {
@@ -78,8 +79,12 @@ async function writeIndex(bucket, tenant, index, generation) {
     contentType: 'application/json',
   };
 
-  // Optimistic concurrency: generation === null means new file (use 0)
-  if (generation !== null && generation !== undefined) {
+  // generation === false → unconditional write (no precondition), used by reindex
+  // generation === null → new file (ifGenerationMatch: 0)
+  // generation === <number> → optimistic concurrency
+  if (generation === false) {
+    // No precondition — unconditional overwrite
+  } else if (generation !== null && generation !== undefined) {
     options.preconditionOpts = { ifGenerationMatch: generation };
   } else {
     // For new files, ifGenerationMatch: 0 ensures no one else created it
@@ -111,8 +116,11 @@ async function writeIndex(bucket, tenant, index, generation) {
  * @returns {Promise<{ success: boolean, truncated?: boolean, error?: string }>}
  */
 async function indexMeeting(bucket, tenant, entry, apiKey) {
-  // Build embedding text: title + summary + distilled notes
-  const embeddingText = [entry.title, entry.summary, entry.distilledNotes]
+  // Build embedding text: title + topics + summary + distilled notes
+  const topicLine = (entry.topics || []).length > 0
+    ? `Topics: ${entry.topics.join(', ')}`
+    : '';
+  const embeddingText = [entry.title, topicLine, entry.summary, entry.distilledNotes]
     .filter(Boolean)
     .join('\n\n');
 
@@ -498,6 +506,26 @@ async function listKnowledgeBase(bucket, tenant) {
 }
 
 /**
+ * Get a single knowledge base document by name.
+ *
+ * @param {Bucket} bucket
+ * @param {string} tenant
+ * @param {string} name - Document name (without .md extension)
+ * @returns {Promise<{name: string, content: string}|null>}
+ */
+async function getKnowledgeBaseDoc(bucket, tenant, name) {
+  const sanitized = name.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-');
+  const filePath = `${tenant}/config/knowledge-base/${sanitized}.md`;
+  try {
+    const [content] = await bucket.file(filePath).download();
+    return { name: sanitized, content: content.toString() };
+  } catch (err) {
+    if (err.code === 404 || err.message?.includes('No such object')) return null;
+    throw err;
+  }
+}
+
+/**
  * Add or update a knowledge base document.
  *
  * @param {Bucket} bucket
@@ -535,56 +563,181 @@ async function removeKnowledgeBaseDoc(bucket, tenant, name) {
 }
 
 // ---------------------------------------------------------------------------
-// Topic Extraction
+// LLM-routed KB ingestion
 // ---------------------------------------------------------------------------
 
 /**
- * Parse topics from distilled protocol output.
- * Expects <topics>["topic-1", "topic-2"]</topics> at the start.
- * Lenient: regex extraction with JSON5-style fallback.
+ * Ingest information into the knowledge base using LLM routing.
  *
- * @param {string} text - Raw Gemini output from distilled protocol
- * @returns {{ topics: string[], notesBody: string }}
+ * Multi-document pipeline:
+ * 1. Planning: LLM sees full KB contents + new info, produces an ordered list of
+ *    operations (update existing docs and/or create new ones).
+ * 2. Execution: For each operation, LLM generates the document content.
+ *    Updates see the current doc + new info. Creates see the full KB to avoid duplication.
+ *    Operations execute sequentially so later ops see results of earlier ones.
+ *
+ * @param {Bucket} bucket
+ * @param {string} tenant
+ * @param {string} info - Information to add to the knowledge base
+ * @param {string} geminiApiKey
+ * @returns {Promise<{ operations: Array<{ action: 'updated'|'created', name: string, reason: string, error?: string }>, error?: string }>}
  */
-function parseTopicsFromOutput(text) {
-  if (!text || typeof text !== 'string') {
-    return { topics: [], notesBody: text || '' };
-  }
+async function ingestKnowledgeBase(bucket, tenant, info, geminiApiKey) {
+  const ai = new GoogleGenAI({ apiKey: geminiApiKey });
+  const model = 'gemini-2.0-flash-lite';
 
-  // Try to extract <topics>...</topics> block
-  const topicsMatch = text.match(/<topics>\s*([\s\S]*?)\s*<\/topics>/);
-  if (!topicsMatch) {
-    console.warn('[RAG] No <topics> block found in distilled output');
-    return { topics: [], notesBody: text };
-  }
-
-  const topicsRaw = topicsMatch[1].trim();
-  const notesBody = text.replace(/<topics>[\s\S]*?<\/topics>\s*/, '').trim();
-
-  // Try JSON parse
+  // Fetch existing docs — LLM needs full content for accurate routing
+  let existingDocs;
   try {
-    const parsed = JSON.parse(topicsRaw);
-    if (Array.isArray(parsed)) {
-      return { topics: parsed.slice(0, 8).map(String), notesBody };
+    existingDocs = await listKnowledgeBase(bucket, tenant);
+  } catch (err) {
+    return { operations: [], error: `Failed to list KB: ${err.message}` };
+  }
+
+  const buildKbSnapshot = (docs) => docs.length === 0
+    ? '(none — knowledge base is empty)'
+    : docs.map(d => `<document name="${d.name}">\n${d.content}\n</document>`).join('\n\n');
+
+  const kbSnapshot = buildKbSnapshot(existingDocs);
+
+  // --- Step 1: Plan operations ---
+  const planPrompt = `You are a knowledge base organizer. You receive the FULL content of every existing document plus new information to ingest. Produce an ordered list of operations to integrate the new information.
+
+EXISTING KNOWLEDGE BASE:
+${kbSnapshot}
+
+NEW INFORMATION TO INGEST:
+${info}
+
+Respond with a JSON array of operations:
+[
+  {
+    "action": "update" or "create",
+    "target_doc": "exact existing doc name (for update) or new kebab-case name (for create)",
+    "reason": "one-sentence explanation",
+    "relevant_info": "the specific portion of the new information that belongs in this document"
+  }
+]
+
+RULES (follow strictly):
+1. Read every existing document fully. Route each piece of new info to the document where it best fits.
+2. A single piece of info goes to exactly ONE document — never duplicate the same fact across docs.
+3. If different parts of the new info belong in different existing docs, emit multiple "update" operations.
+4. Only "create" when a piece of info genuinely covers a new topic not addressed by ANY existing doc.
+5. When creating, use a descriptive kebab-case name. Never create a doc whose scope overlaps an existing one.
+6. Never route to "soul" unless the info is explicitly about the AI bot's personality/identity.
+7. Prefer fewer operations — consolidate when possible.
+8. If ALL the info fits in one doc, return a single-element array. Don't split unnecessarily.
+9. The "relevant_info" field must contain only the subset of new information for that specific document.
+10. Return an empty array [] if the new information is already fully covered by existing docs (nothing to do).`;
+
+  let plan;
+  try {
+    const result = await ai.models.generateContent({
+      model,
+      contents: planPrompt,
+      config: {
+        responseMimeType: 'application/json',
+        temperature: 0.1,
+      },
+    });
+    const parsed = JSON.parse(result.text.trim());
+    plan = Array.isArray(parsed) ? parsed : [parsed];
+  } catch (err) {
+    return { operations: [], error: `Planning failed: ${err.message}` };
+  }
+
+  // Validate plan entries
+  plan = plan.filter(op => op.action && op.target_doc && op.relevant_info);
+  if (plan.length === 0) {
+    return { operations: [], error: null }; // Nothing to do — info already covered
+  }
+
+  // --- Step 2: Execute operations sequentially ---
+  // Sequential so later operations see results of earlier ones (consistent KB state).
+  const results = [];
+  // Track live doc state so successive updates to the same doc chain correctly
+  const liveContent = new Map(existingDocs.map(d => [d.name, d.content]));
+
+  for (const op of plan) {
+    const targetName = op.target_doc;
+    const isUpdate = op.action === 'update' && liveContent.has(targetName);
+    const currentContent = liveContent.get(targetName) || null;
+
+    let contentPrompt;
+    if (isUpdate) {
+      contentPrompt = `You are editing a knowledge base document. Produce a clean, well-structured updated version that incorporates the new information.
+
+CURRENT DOCUMENT "${targetName}":
+${currentContent}
+
+NEW INFORMATION TO MERGE:
+${op.relevant_info}
+
+RULES:
+- Preserve ALL existing information unless the new info explicitly supersedes or corrects it.
+- If the new info updates a fact, replace the old value — don't keep both versions.
+- Deduplicate: never repeat the same fact in multiple places within the document.
+- Maintain clean markdown: use headings (##, ###), bullet lists, consistent formatting.
+- Restructure sections if needed to accommodate new info cleanly.
+- Output ONLY the complete updated document content. No preamble, no explanation.`;
+    } else {
+      // Create — pass full current KB state so LLM avoids duplication
+      const currentKb = buildKbSnapshot(
+        [...liveContent.entries()].map(([name, content]) => ({ name, content })),
+      );
+      contentPrompt = `You are creating a new knowledge base document called "${targetName}".
+
+OTHER EXISTING DOCUMENTS (for reference — do NOT duplicate their content):
+${currentKb}
+
+NEW INFORMATION FOR THIS DOCUMENT:
+${op.relevant_info}
+
+RULES:
+- Format as clean, well-structured markdown with headings (##, ###) and bullet lists.
+- Only include information from the NEW INFORMATION block — never copy content from existing documents.
+- Organize logically with clear sections.
+- Output ONLY the document content. No preamble, no explanation.`;
     }
-  } catch {
-    // JSON5-style fallback: extract quoted strings
+
+    let newContent;
+    try {
+      const result = await ai.models.generateContent({
+        model,
+        contents: contentPrompt,
+        config: { temperature: 0.2 },
+      });
+      newContent = result.text.trim();
+    } catch (err) {
+      results.push({
+        action: isUpdate ? 'updated' : 'created',
+        name: targetName,
+        reason: op.reason || '',
+        error: `Content generation failed: ${err.message}`,
+      });
+      continue;
+    }
+
+    try {
+      await addKnowledgeBaseDoc(bucket, tenant, targetName, newContent);
+      liveContent.set(targetName, newContent); // Update live state for subsequent ops
+      results.push({
+        action: isUpdate ? 'updated' : 'created',
+        name: targetName,
+        reason: op.reason || '',
+      });
+    } catch (err) {
+      results.push({
+        action: isUpdate ? 'updated' : 'created',
+        name: targetName,
+        reason: op.reason || '',
+        error: `Failed to save: ${err.message}`,
+      });
+    }
   }
 
-  // Fallback: extract anything that looks like a quoted string or bare word in brackets
-  const fallback = [];
-  const re = /["']([^"']+)["']/g;
-  let m;
-  while ((m = re.exec(topicsRaw)) !== null) {
-    fallback.push(m[1]);
-  }
-
-  if (fallback.length > 0) {
-    return { topics: fallback.slice(0, 8), notesBody };
-  }
-
-  console.warn('[RAG] Failed to parse topics from distilled output');
-  return { topics: [], notesBody };
+  return { operations: results };
 }
 
 // ---------------------------------------------------------------------------
@@ -610,8 +763,26 @@ function formatPreviousMeetings(results) {
 }
 
 // ---------------------------------------------------------------------------
-// Public API: getKnownParticipants
+// Public API: getKnownVocabulary / getKnownParticipants / getKnownTopics
 // ---------------------------------------------------------------------------
+
+/**
+ * Get all unique participants and topics from the embeddings index.
+ *
+ * @param {Bucket} bucket
+ * @param {string} tenant
+ * @returns {Promise<{ participants: string[], topics: string[] }>}
+ */
+async function getKnownVocabulary(bucket, tenant) {
+  const { index } = await readIndex(bucket, tenant);
+  const participants = new Set();
+  const topics = new Set();
+  for (const entry of (index.entries || [])) {
+    for (const p of (entry.participants || [])) if (p) participants.add(p);
+    for (const t of (entry.topics || [])) if (t) topics.add(t);
+  }
+  return { participants: [...participants], topics: [...topics] };
+}
 
 /**
  * Get all unique participant names from the embeddings index.
@@ -621,14 +792,20 @@ function formatPreviousMeetings(results) {
  * @returns {Promise<string[]>}
  */
 async function getKnownParticipants(bucket, tenant) {
-  const { index } = await readIndex(bucket, tenant);
-  const names = new Set();
-  for (const entry of (index.entries || [])) {
-    for (const p of (entry.participants || [])) {
-      if (p) names.add(p);
-    }
-  }
-  return [...names];
+  const { participants } = await getKnownVocabulary(bucket, tenant);
+  return participants;
+}
+
+/**
+ * Get all unique topic slugs from the embeddings index.
+ *
+ * @param {Bucket} bucket
+ * @param {string} tenant
+ * @returns {Promise<string[]>}
+ */
+async function getKnownTopics(bucket, tenant) {
+  const { topics } = await getKnownVocabulary(bucket, tenant);
+  return topics;
 }
 
 // ---------------------------------------------------------------------------
@@ -636,16 +813,21 @@ async function getKnownParticipants(bucket, tenant) {
 // ---------------------------------------------------------------------------
 
 export {
+  readIndex,
+  writeIndex,
   indexMeeting,
   queryRelevantMeetings,
   removeMeeting,
   fetchSoul,
   fetchKnowledgeBase,
   listKnowledgeBase,
+  getKnowledgeBaseDoc,
   addKnowledgeBaseDoc,
   removeKnowledgeBaseDoc,
-  parseTopicsFromOutput,
+  ingestKnowledgeBase,
   formatPreviousMeetings,
   parseFrontmatterFull,
+  getKnownVocabulary,
   getKnownParticipants,
+  getKnownTopics,
 };

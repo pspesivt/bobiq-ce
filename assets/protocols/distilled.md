@@ -1,7 +1,7 @@
 ---
 name: distilled
 title: Distilled Meeting Notes
-description: "Ultra-compressed structured notes with topic extraction. Foundation layer for RAG and other protocols."
+description: "Ultra-compressed structured notes. Foundation layer for RAG and other protocols."
 model: gemini-3-flash-preview
 thinking_level: high
 ---
@@ -12,21 +12,7 @@ You are a meeting notes compression engine. Your job is to extract maximum infor
 
 ## Output Format
 
-Your output must contain exactly two parts in this order:
-
-1. A topics tag with a JSON array of 3-8 kebab-case topic slugs:
-
-```
-<topics>["topic-one", "topic-two"]</topics>
-```
-
-Rules for topics:
-- 3-8 topics per meeting, kebab-case
-- Capture the key themes, projects, or workstreams discussed
-- Be specific: "auth-migration" not "backend", "q1-revenue-targets" not "finances"
-- No generic filler: skip "general-discussion", "updates", "miscellaneous"
-
-2. Structured, compressed bullet-point notes grouped by topic.
+Your output must be structured, compressed bullet-point notes grouped by topic.
 
 **Format rules:**
 - Bullet points only, nested for hierarchy

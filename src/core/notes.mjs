@@ -15,7 +15,6 @@ import {
   queryRelevantMeetings,
   fetchSoul,
   fetchKnowledgeBase,
-  parseTopicsFromOutput,
   formatPreviousMeetings,
   parseFrontmatterFull,
 } from './rag.mjs';
@@ -158,15 +157,7 @@ async function generateNotesInternal({
     }
   }
 
-  // Parse topics if distilled protocol
-  let topics = [];
   let notesContent = geminiOutput;
-  if (protocol === 'distilled') {
-    const topicResult = parseTopicsFromOutput(geminiOutput);
-    topics = topicResult.topics;
-    notesContent = geminiOutput;
-    log.push(`[topics] Extracted ${topics.length} topics: ${topics.join(', ')}`);
-  }
 
   // Prepend YAML metadata frontmatter
   const metaHeader = [
@@ -197,10 +188,10 @@ async function generateNotesInternal({
   } catch (err) {
     log.push(`[error] Failed to save ${notesFilename}: ${err.message}`);
     // Return notes even if save failed — user can still see them
-    return { notes: notesContent, topics, log, error: `Save failed: ${err.message} (notes included in response)` };
+    return { notes: notesContent, log, error: `Save failed: ${err.message} (notes included in response)` };
   }
 
-  return { notes: notesContent, topics, log };
+  return { notes: notesContent, log };
 }
 
 // ---------------------------------------------------------------------------
@@ -255,9 +246,11 @@ async function generateNotes({
   const summary = fm.summary || '';
   const languages = fm.languages || [];
 
+  // Topics come from transcript frontmatter (extracted during formatting)
+  const topics = fm.topics || [];
+
   // PREREQUISITE: if protocol != "distilled", ensure distilled notes exist
   let distilledNotes = null;
-  let topics = [];
 
   if (protocol !== 'distilled') {
     distilledNotes = await readGcsText(`${prefix}notes-distilled.md`);
@@ -278,14 +271,9 @@ async function generateNotes({
       }
 
       distilledNotes = distilledResult.notes;
-      topics = distilledResult.topics || [];
       output.push(...(distilledResult.log || []));
       output.push('[distilled notes generated successfully]');
       output.push('');
-    } else {
-      // Parse topics from existing distilled notes
-      const topicResult = parseTopicsFromOutput(distilledNotes);
-      topics = topicResult.topics;
     }
 
     // Index meeting (embedding + upsert)
@@ -312,7 +300,6 @@ async function generateNotes({
   if (existingNotes && !force) {
     // For distilled protocol: ensure meeting is indexed even when skipping
     if (protocol === 'distilled') {
-      const topicResult = parseTopicsFromOutput(existingNotes);
       const indexResult = await indexMeeting(bucket, tenant, {
         path: recordingPath,
         title: meetingTitle,
@@ -320,7 +307,7 @@ async function generateNotes({
         duration,
         summary,
         participants,
-        topics: topicResult.topics,
+        topics,
         languages,
         distilledNotes: existingNotes,
       }, geminiApiKey);
@@ -362,7 +349,7 @@ async function generateNotes({
       duration,
       summary,
       participants,
-      topics: result.topics || [],
+      topics,
       languages,
       distilledNotes: result.notes,
     }, geminiApiKey);
@@ -376,7 +363,6 @@ async function generateNotes({
 
   return {
     notes: result.notes,
-    topics: result.topics || [],
     log: output,
   };
 }
