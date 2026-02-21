@@ -179,6 +179,7 @@ program
   .option('--from <date>', 'Range start (YYYY-MM-DD)')
   .option('--to <date>', 'Range end (YYYY-MM-DD)')
   .option('--dry-run', 'Preview without writing')
+  .option('--skip-normalize', 'Skip participant normalization')
   .option('--json', 'JSON output')
   .option('--verbose', 'Verbose logging')
   .action(async (paths, options) => {

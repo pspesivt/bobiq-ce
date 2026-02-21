@@ -29,6 +29,7 @@ async function execute(paths, options) {
     date,
     from: dateFrom,
     to: dateTo,
+    skipNormalize,
   } = options;
 
   const bucketName = bucketOverride || getGcsBucket();
@@ -76,6 +77,7 @@ async function execute(paths, options) {
   if (date) logger.info(`Date filter: ${date}`);
   if (dateFrom) logger.info(`Date range: ${dateFrom} to ${dateTo || 'today'}`);
   if (hasFilterPaths) logger.info(`Specific paths: ${paths.join(', ')}`);
+  if (skipNormalize) logger.info('Participant normalization: SKIPPED');
   logger.info('');
 
   try {
@@ -92,6 +94,7 @@ async function execute(paths, options) {
       date,
       dateFrom,
       dateTo,
+      normalizeParticipantsFlag: !skipNormalize,
     });
 
     if (json) {
@@ -107,6 +110,10 @@ async function execute(paths, options) {
       console.log(`Skipped (no transcript): ${result.skipped}`);
       console.log(`Failed: ${result.failed.length}`);
       console.log(`Topic vocabulary size: ${result.topicsVocabulary}`);
+      if (result.participantsNormalized > 0 || result.participantsFiltered > 0) {
+        console.log(`Participants normalized: ${result.participantsNormalized}`);
+        console.log(`Participants filtered (bots/junk): ${result.participantsFiltered}`);
+      }
       if (result.failed.length > 0) {
         console.log('\nFailures:');
         for (const f of result.failed) {

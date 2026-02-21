@@ -9,7 +9,11 @@
  */
 
 import { createRequire } from 'node:module';
-import { readIndex, writeIndex, indexMeeting, getKnownVocabulary } from './rag.mjs';
+import { readIndex, writeIndex, indexMeeting, getKnownVocabulary, fetchKnowledgeBase } from './rag.mjs';
+import {
+  normalizeParticipants, applyNormalizationMap,
+  loadParticipantMap, saveParticipantMap,
+} from './participants.mjs';
 
 const require = createRequire(import.meta.url);
 const {
@@ -67,13 +71,15 @@ function dateFromPath(path) {
  * @param {string} [opts.date] - Filter by date (YYYY, YYYY-MM, YYYY-MM-DD)
  * @param {string} [opts.dateFrom] - Range start (YYYY-MM-DD)
  * @param {string} [opts.dateTo] - Range end (YYYY-MM-DD)
- * @returns {Promise<{ indexed: number, backfilled: number, skipped: number, failed: string[], topicsVocabulary: number }>}
+ * @param {boolean} [opts.normalizeParticipantsFlag] - Enable participant normalization (default: true)
+ * @returns {Promise<{ indexed: number, backfilled: number, skipped: number, failed: string[], topicsVocabulary: number, participantsNormalized: number, participantsFiltered: number }>}
  */
 async function reindexTenant({
   bucket, tenant, geminiApiKey, geminiModelName = 'gemini-2.5-flash-lite',
   dryRun = false, logger = console,
   listAllRecordings, listSubdirs,
   filterPaths, date, dateFrom, dateTo,
+  normalizeParticipantsFlag = true,
 }) {
   const prefix = `${tenant}/recordings/`;
   const isPartial = !!(filterPaths || date || dateFrom);
@@ -125,6 +131,72 @@ async function reindexTenant({
     logger.info(`Pre-seeded vocabulary: ${knownTopics.length} topics, ${knownParticipants.length} participants`);
   }
 
+  // 3b. Participant normalization pre-scan
+  let normMap = null;
+  let participantsNormalized = 0;
+  let participantsFiltered = 0;
+
+  if (normalizeParticipantsFlag) {
+    if (isPartial) {
+      // Partial reindex: load persisted map
+      const persisted = await loadParticipantMap(bucket, tenant);
+      if (persisted && persisted.map) {
+        normMap = new Map(Object.entries(persisted.map));
+        logger.info(`Loaded persisted participant map: ${normMap.size} entries`);
+      } else {
+        logger.info('No persisted participant map found, skipping normalization for partial reindex');
+      }
+    } else {
+      // Full reindex: pre-scan all recordings for raw participant names
+      logger.info('Pre-scanning recordings for participant names...');
+      const allRawNames = new Set();
+      for (const path of paths) {
+        const recPrefix = `${prefix}${path}/`;
+        const txt = await readGcsText(bucket, `${recPrefix}transcript.txt`);
+        if (!txt) continue;
+        const p = parseFrontmatterFull(txt);
+        const participants = p?.frontmatter?.participants || [];
+        for (const part of participants) {
+          const name = typeof part === 'string' ? part : part.name || '';
+          if (name) allRawNames.add(name);
+        }
+      }
+      logger.info(`Found ${allRawNames.size} unique participant names across ${paths.length} recordings`);
+
+      if (allRawNames.size > 0) {
+        // Load KB for context
+        const kbContent = await fetchKnowledgeBase(bucket, tenant);
+
+        const { map, stats } = await normalizeParticipants({
+          rawNames: [...allRawNames],
+          kbContent: kbContent || '',
+          ai,
+          modelName: geminiModelName,
+          logger,
+        });
+        normMap = map;
+
+        // Save to GCS
+        if (!dryRun) {
+          const mapObj = {};
+          for (const [k, v] of normMap) mapObj[k] = v;
+          await saveParticipantMap(bucket, tenant, {
+            generated_at: new Date().toISOString(),
+            model: geminiModelName,
+            source_count: stats.sourceCount,
+            canonical_count: stats.canonicalCount,
+            filtered_count: stats.filteredCount,
+            map: mapObj,
+          });
+          logger.info('Saved participant map to GCS');
+        }
+
+        // Rate limit after LLM call
+        await new Promise(r => setTimeout(r, 1000));
+      }
+    }
+  }
+
   // 4. Process each recording (incremental: each saved to GCS immediately)
   let indexed = 0;
   const processedPaths = new Set();
@@ -151,6 +223,7 @@ async function reindexTenant({
     let participants = fm.participants || [];
 
     // Backfill topics if missing from frontmatter
+    let thisBackfilled = false;
     if (topics.length === 0) {
       logger.info(`  [${i + 1}/${paths.length}] Backfilling topics: ${path}`);
 
@@ -174,23 +247,7 @@ async function reindexTenant({
           }
         }
 
-        // Update transcript.txt frontmatter with topics + participants
-        if (!dryRun && topics.length > 0) {
-          const participantObjs = participants.map(p =>
-            typeof p === 'string' ? { name: p, isHost: false } : p
-          );
-          const updatedFrontmatter = buildFrontmatter({
-            ...fm,
-            topics,
-            participants: participantObjs,
-          });
-          const updatedTxt = updatedFrontmatter + '\n\n' + (parsed.body || '');
-          await bucket.file(`${recPrefix}transcript.txt`).save(updatedTxt, {
-            contentType: 'text/plain; charset=utf-8',
-          });
-          logger.info(`    Updated frontmatter: ${topics.length} topics`);
-        }
-
+        thisBackfilled = true;
         backfilled++;
 
         // Rate limit between Gemini calls
@@ -203,16 +260,59 @@ async function reindexTenant({
       logger.info(`  [${i + 1}/${paths.length}] Indexing: ${path} (${topics.length} topics)`);
     }
 
-    // Accumulate vocabulary for subsequent meetings
+    // Extract participant names
+    let participantNames = participants.map(p => typeof p === 'string' ? p : p.name || '');
+
+    // Apply participant normalization
+    let participantsChanged = false;
+    if (normMap) {
+      const normalizedNames = applyNormalizationMap(participantNames, normMap);
+      if (normalizedNames.length !== participantNames.length ||
+          normalizedNames.some((n, idx) => n !== participantNames[idx])) {
+        participantsChanged = true;
+        participantsNormalized += participantNames.filter((raw, idx) => {
+          const canonical = normMap.get(raw);
+          return canonical !== undefined && canonical !== raw;
+        }).length;
+        participantsFiltered += participantNames.filter(raw => normMap.get(raw) === null).length;
+        participantNames = normalizedNames;
+        // Rebuild participants array as objects for frontmatter
+        participants = normalizedNames.map(name => ({ name, isHost: false }));
+      }
+    }
+
+    // Update transcript.txt frontmatter when topics backfilled OR participants changed
+    if (!dryRun && ((thisBackfilled && topics.length > 0) || participantsChanged)) {
+      try {
+        const participantObjs = participants.map(p =>
+          typeof p === 'string' ? { name: p, isHost: false } : p
+        );
+        const updatedFrontmatter = buildFrontmatter({
+          ...fm,
+          topics,
+          participants: participantObjs,
+        });
+        const updatedTxt = updatedFrontmatter + '\n\n' + (parsed.body || '');
+        await bucket.file(`${recPrefix}transcript.txt`).save(updatedTxt, {
+          contentType: 'text/plain; charset=utf-8',
+        });
+        const reasons = [];
+        if (thisBackfilled) reasons.push(`${topics.length} topics`);
+        if (participantsChanged) reasons.push('participants normalized');
+        logger.info(`    Updated frontmatter: ${reasons.join(', ')}`);
+      } catch (err) {
+        logger.warn(`    Frontmatter update failed: ${err.message}`);
+      }
+    }
+
+    // Accumulate vocabulary for subsequent meetings (use normalized names)
     for (const t of topics) if (t && !knownTopics.includes(t)) knownTopics.push(t);
-    for (const p of participants) {
-      const name = typeof p === 'string' ? p : p.name || '';
+    for (const name of participantNames) {
       if (name && !knownParticipants.includes(name)) knownParticipants.push(name);
     }
 
     // Index via indexMeeting() — generates embedding + upserts with optimistic concurrency
     const distilledNotes = await readGcsText(bucket, `${recPrefix}notes-distilled.md`);
-    const participantNames = participants.map(p => typeof p === 'string' ? p : p.name || '');
 
     if (!dryRun) {
       const result = await indexMeeting(bucket, tenant, {
@@ -271,6 +371,8 @@ async function reindexTenant({
     failed,
     topicsVocabulary: knownTopics.length,
     total: paths.length,
+    participantsNormalized,
+    participantsFiltered,
   };
 }
 
