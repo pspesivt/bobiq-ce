@@ -1,0 +1,6 @@
+{
+  "acme": {
+    "bot_name": "Acme Bot",
+    "auto_notes": ["detailed-notes", "executive-summary"]
+  }
+}

@@ -8,13 +8,14 @@ Meeting recording bot platform: CLI + Cloud Functions + MCP server. Multi-tenant
 src/
   index.js                 CLI entrypoint (CJS)
   core/
+    bot-config.mjs         Bot config CRUD: GCS-first with filesystem fallback (ESM)
     notes.mjs              Notes generation pipeline — shared by MCP + CLI (ESM)
     rag.mjs                RAG abstraction: indexing, retrieval, knowledge base (ESM)
     protocols.mjs          Protocol loader + template renderer, GCS-backed with filesystem fallback (ESM)
     stt.mjs                Google STT v2 BatchRecognize (ESM)
     chat.mjs               Meeting Q&A: adaptive depth, participant-aware scoring (ESM)
   mcp/
-    server.mjs             MCP server — 15 tools, dual stdio/http transport (ESM)
+    server.mjs             MCP server — 16 tools, dual stdio/http transport (ESM)
   transcript/
     recall-downloader.js   Download recordings from Recall.ai to GCS (CJS)
     transcript-formatter.js Format transcript JSON → transcript.txt with Gemini (CJS)
@@ -27,7 +28,7 @@ assets/
     distilled.md           Foundation: compressed notes + topic extraction
     detailed-notes.md      6-step exhaustive notes
     executive-summary.md   One-page summary
-  tenants.json             Seed file for init-infra.sh (runtime config in GCS)
+  tenants.example.json     Template/seed for init-infra.sh (runtime config in GCS)
   bot-setup.*.json         Per-tenant bot configuration
 functions/                 Cloud Functions (webhook, calendar OAuth, scheduler, GCS notes trigger)
 docs/                      Documentation
@@ -65,6 +66,7 @@ CJS project (no `"type": "module"` in package.json). MCP server files use `.mjs`
 | 13 | `ask` | Ask questions about meetings with adaptive depth, citations, and multi-turn follow-ups |
 | 14 | `list_conversations` | List recent ask-tool conversations |
 | 15 | `get_conversation` | Get full Q&A history of a conversation |
+| 16 | `update_bot_image` | Update bot avatar with base64 JPEG |
 
 ## GCS Storage Layout
 
@@ -81,6 +83,7 @@ config/
       soul.md                          AI personality (-> Gemini systemInstruction)
       principal.md                     Human owner profile (reference data)
       *.md                             Other KB documents
+    bot-setup.json                     Runtime bot config (GCS-first, filesystem fallback)
     mcp-api-keys.json                  API keys for HTTP mode auth
   conversations/
     chat-{ts}-{hex}.ndjson             Persisted ask-tool conversations (NDJSON)
@@ -128,14 +131,14 @@ config/
 
 Tenant registry lives in GCS at `config/tenants.json` (bucket root, shared across tenants). Loaded at runtime with 5min TTL cache — no redeployment needed for tenant changes.
 
-`assets/tenants.json` is the seed file used by `init-infra.sh` for fresh setups.
+`assets/tenants.example.json` is a template with sample data, used by `init-infra.sh` to seed GCS for fresh setups. Edit it with your actual tenant data before running init.
 
 Each tenant has `bot_name` and optional `auto_notes` (list of additional protocols to auto-generate after transcript formatting). `distilled` is always generated regardless of config.
 
 ```json
 {
-  "myco": {
-    "bot_name": "Atlas",
+  "acme": {
+    "bot_name": "Acme Bot",
     "auto_notes": ["detailed-notes", "executive-summary"]
   }
 }
