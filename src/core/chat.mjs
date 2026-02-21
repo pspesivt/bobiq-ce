@@ -21,7 +21,7 @@ import {
   queryRelevantMeetings,
   fetchSoul,
   fetchKnowledgeBase,
-  getKnownParticipants,
+  getKnownVocabulary,
   parseFrontmatterFull,
 } from './rag.mjs';
 
@@ -348,14 +348,15 @@ Output compressed summary only:`;
  * Classify a question to determine context depth and RAG weight calibration.
  *
  * Pre-LLM: detects mentioned participants by matching against known names.
- * LLM: single flash-lite call returns structured JSON with depth + weights.
+ * LLM: single flash-lite call returns structured JSON with depth + weights + extracted topics.
  *
  * @param {string} question
  * @param {string[]} knownParticipants - All participant names from the embeddings index
+ * @param {string[]} knownTopics - All topic slugs from the embeddings index
  * @param {string} geminiApiKey
- * @returns {Promise<{ depth: 'distilled'|'transcript', mentionedParticipants: string[], weights: Object, reason: string }>}
+ * @returns {Promise<{ depth: 'distilled'|'transcript', mentionedParticipants: string[], extractedTopics: string[], weights: Object, reason: string }>}
  */
-async function classifyQuestion(question, knownParticipants, geminiApiKey) {
+async function classifyQuestion(question, knownParticipants, knownTopics, geminiApiKey) {
   // Pre-LLM participant detection: match question against known names
   const canonQuestion = canonicalizeName(question);
   const mentionedParticipants = [];
@@ -378,6 +379,10 @@ async function classifyQuestion(question, knownParticipants, geminiApiKey) {
   }
 
   // LLM classification
+  const topicsVocabSection = knownTopics.length > 0
+    ? `\nKnown topics: ${knownTopics.join(', ')}\n`
+    : '';
+
   const prompt = `You are a question classifier for a meeting search system.
 
 Given a question about meetings, determine:
@@ -389,7 +394,8 @@ Given a question about meetings, determine:
    - temporal: recency bias (default 0.20)
    - participant: participant overlap (default 0.15)
    - topic: topic overlap (default 0.15)
-
+3. **extractedTopics**: From the known topic vocabulary below, identify 0-5 topics most relevant to this question. Only pick topics that DIRECTLY match the question's subject. Return empty array if none match.
+${topicsVocabSection}
 Adjustment rules:
 - When specific people are mentioned: boost participant to 0.30-0.40, reduce others proportionally
 - When question is about a specific project/topic: boost topic to 0.25-0.35
@@ -404,6 +410,7 @@ Respond with JSON only:
 {
   "depth": "transcript" or "distilled",
   "weights": { "cosine": number, "temporal": number, "participant": number, "topic": number },
+  "extractedTopics": ["topic-slug-1"],
   "reason": "one-line explanation"
 }`;
 
@@ -439,9 +446,16 @@ Respond with JSON only:
       }
     }
 
+    // Filter extracted topics against known vocabulary to prevent hallucination
+    const topicSet = new Set(knownTopics);
+    const extractedTopics = Array.isArray(parsed.extractedTopics)
+      ? parsed.extractedTopics.filter(t => topicSet.has(t)).slice(0, 5)
+      : [];
+
     return {
       depth,
       mentionedParticipants,
+      extractedTopics,
       weights,
       reason: parsed.reason || '',
     };
@@ -450,6 +464,7 @@ Respond with JSON only:
     return {
       depth: 'distilled',
       mentionedParticipants,
+      extractedTopics: [],
       weights: DEFAULT_WEIGHTS,
       reason: `Classification failed: ${err.message}`,
     };
@@ -483,13 +498,15 @@ async function askQuestion({
 }) {
   const log = [];
 
-  // 1. Get known participants from embeddings index
-  let knownParticipants;
+  // 1. Get known vocabulary (participants + topics) from embeddings index
+  let knownParticipants = [];
+  let knownTopics = [];
   try {
-    knownParticipants = await getKnownParticipants(bucket, tenant);
+    const vocab = await getKnownVocabulary(bucket, tenant);
+    knownParticipants = vocab.participants;
+    knownTopics = vocab.topics;
   } catch (err) {
-    log.push(`[ask] Failed to load participants: ${err.message}`);
-    knownParticipants = [];
+    log.push(`[ask] Failed to load vocabulary: ${err.message}`);
   }
 
   if (knownParticipants.length === 0) {
@@ -498,7 +515,7 @@ async function askQuestion({
 
   // 2. Parallel: classify question + fetch soul + fetch KB
   const [classification, soul, kb] = await Promise.all([
-    classifyQuestion(question, knownParticipants, geminiApiKey),
+    classifyQuestion(question, knownParticipants, knownTopics, geminiApiKey),
     fetchSoul(bucket, tenant),
     fetchKnowledgeBase(bucket, tenant),
   ]);
@@ -525,11 +542,12 @@ async function askQuestion({
       const parsed = parseFrontmatterFull(transcriptTxt);
       const fm = parsed?.frontmatter || {};
       anchorParticipants = fm.participants || [];
+      anchorTopics = fm.topics || [];
       anchorMeta = {
         title: fm.title || 'Unknown',
         date: fm.date || recordingPath.slice(0, 10).replace(/\//g, '-'),
       };
-      log.push(`[ask] Anchor meeting: "${anchorMeta.title}" (${anchorMeta.date})`);
+      log.push(`[ask] Anchor meeting: "${anchorMeta.title}" (${anchorMeta.date}), ${anchorTopics.length} topics`);
     } else {
       log.push(`[ask] Warning: no transcript found for anchor ${recordingPath}`);
     }
@@ -544,12 +562,18 @@ async function askQuestion({
     ]),
   ];
 
-  // 5. Query relevant meetings (large top_k for comprehensive context)
+  // 5. Merge topics: anchor + LLM-extracted
+  const mergedTopics = [...new Set([...anchorTopics, ...(classification.extractedTopics || [])])];
+  if (mergedTopics.length > 0) {
+    log.push(`[ask] Query topics: ${mergedTopics.join(', ')}`);
+  }
+
+  // 6. Query relevant meetings (large top_k for comprehensive context)
   const today = new Date().toISOString().slice(0, 10);
   const ragResult = await queryRelevantMeetings(bucket, tenant, {
     text: question,
     participants: mergedParticipants,
-    topics: anchorTopics,
+    topics: mergedTopics,
     currentPath: null, // include all meetings
     date: today,
   }, {

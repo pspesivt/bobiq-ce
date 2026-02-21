@@ -168,6 +168,24 @@ program
     await execute(recordingPaths, options);
   });
 
+// Reindex embeddings
+program
+  .command('reindex')
+  .description('Rebuild embeddings index for tenant meetings (backfills topics into frontmatter)')
+  .argument('[paths...]', 'Specific recording paths to reindex')
+  .option('--tenant <id>', 'Tenant identifier', 'myco')
+  .option('--bucket <name>', 'Override GCS bucket', getGcsBucket())
+  .option('--date <date>', 'Filter by date (YYYY, YYYY-MM, YYYY-MM-DD)')
+  .option('--from <date>', 'Range start (YYYY-MM-DD)')
+  .option('--to <date>', 'Range end (YYYY-MM-DD)')
+  .option('--dry-run', 'Preview without writing')
+  .option('--json', 'JSON output')
+  .option('--verbose', 'Verbose logging')
+  .action(async (paths, options) => {
+    const { execute } = require('./commands/reindex');
+    await execute(paths, options);
+  });
+
 // Update bot configuration
 program
   .command('bot-config <json-file>')

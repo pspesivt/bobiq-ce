@@ -290,33 +290,48 @@ function isTransientError(error) {
  * Generate title and summary using Gemini API
  * Returns { title, summary, aiGenerated } where aiGenerated=false means Gemini failed.
  */
-async function generateMetadata(transcriptText, ai, modelName, logger) {
+async function generateMetadata(transcriptText, ai, modelName, logger, {
+  knownTopics = [],
+  knownParticipants = [],
+} = {}) {
   const defaultResult = {
     title: 'Meeting Recording',
     summary: 'Transcript of recorded meeting.',
     aiGenerated: false,
-    languages: []
+    languages: [],
+    topics: [],
+    participants: [],
   };
 
   if (!ai || !transcriptText || transcriptText.trim().length < 50) {
     return defaultResult;
   }
 
-  const maxChars = 30000;
-  const truncatedText = transcriptText.length > maxChars
-    ? transcriptText.substring(0, maxChars) + '\n\n[Transcript truncated...]'
-    : transcriptText;
+  const topicsSection = knownTopics.length > 0
+    ? `\nKNOWN TOPIC VOCABULARY (ALWAYS prefer reusing these when applicable, create new slugs only for genuinely new themes):\n${knownTopics.join(', ')}\n`
+    : '';
+
+  const participantsSection = knownParticipants.length > 0
+    ? `\nKNOWN PARTICIPANTS (map identified speakers to these when names match):\n${knownParticipants.join(', ')}\n`
+    : '';
 
   const prompt = `Analyze this meeting transcript and provide:
 1. A concise, descriptive title (5 words maximum)
 2. An ultra-concise summary (2 sentences maximum, focus on key topics discussed and any decisions made)
 3. Languages spoken in the meeting as BCP-47 codes (e.g. "en-US", "es-ES", "ru-RU"). Order by predominance — most spoken language first. If unsure about regional variant, use the base region (e.g. "en-US" for English).
-
+4. 3-8 kebab-case topic slugs capturing key themes, projects, or workstreams discussed.
+   Rules: be specific ("auth-migration" not "backend"), no filler ("general-discussion", "updates")
+5. Identified participants: analyze the conversation to identify who is speaking. Look for:
+   - Self-introductions ("Hi, I'm Alice")
+   - Name references in conversation ("Beacon, what do you think?")
+   - Sign-offs, greetings, or any name mentions
+   Map identified names to known participants when there's a match.
+${topicsSection}${participantsSection}
 Transcript:
-${truncatedText}
+${transcriptText}
 
-Respond ONLY with valid JSON in this exact format (no markdown, no code blocks):
-{"title": "Your Title Here", "summary": "Your summary here.", "languages": ["en-US"]}`;
+Respond ONLY with valid JSON:
+{"title": "Short Title Here", "summary": "Two sentence summary.", "languages": ["en-US"], "topics": ["topic-one", "topic-two"], "participants": ["Alice Johnson", "Beacon Smith"]}`;
 
   const MAX_RETRIES = 3;
   const BASE_DELAY_MS = 2000;
@@ -327,6 +342,11 @@ Respond ONLY with valid JSON in this exact format (no markdown, no code blocks):
       const result = await ai.models.generateContent({
         model: modelName,
         contents: prompt,
+        config: {
+          temperature: 0.5,
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingBudget: 24576 },
+        },
       });
       const responseText = result.text.trim();
 
@@ -343,7 +363,9 @@ Respond ONLY with valid JSON in this exact format (no markdown, no code blocks):
         title: parsed.title || defaultResult.title,
         summary: parsed.summary || defaultResult.summary,
         aiGenerated: true,
-        languages: Array.isArray(parsed.languages) ? parsed.languages : []
+        languages: Array.isArray(parsed.languages) ? parsed.languages : [],
+        topics: Array.isArray(parsed.topics) ? parsed.topics.slice(0, 8).map(String) : [],
+        participants: Array.isArray(parsed.participants) ? parsed.participants.filter(p => typeof p === 'string') : [],
       };
     } catch (error) {
       lastError = error;
@@ -380,6 +402,13 @@ function buildFrontmatter(data) {
     lines.push('languages:');
     for (const lang of data.languages) {
       lines.push(`  - ${lang}`);
+    }
+  }
+
+  if (data.topics && data.topics.length > 0) {
+    lines.push('topics:');
+    for (const t of data.topics) {
+      lines.push(`  - ${t}`);
     }
   }
 
@@ -489,15 +518,30 @@ async function formatSingleTranscript(options) {
     const meetingType = parseMeetingPlatform(meetingUrl);
     const meetingDate = metadata.recording?.started_at || new Date().toISOString();
 
-    // Generate title and summary using Gemini
-    let generatedMeta = { title: 'Meeting Recording', summary: 'Transcript of recorded meeting.', aiGenerated: false };
+    // Generate title, summary, topics, and participant inference using Gemini
+    let generatedMeta = { title: 'Meeting Recording', summary: 'Transcript of recorded meeting.', aiGenerated: false, topics: [], participants: [] };
 
     if (geminiApiKey) {
       const { GoogleGenAI } = await import('@google/genai');
       const ai = new GoogleGenAI({ apiKey: geminiApiKey });
 
+      // Load vocabulary from embeddings index for topic/participant coherence
+      let vocab = { topics: [], participants: [] };
+      try {
+        const tenant = folderPath.split('/')[0]; // e.g. "myco/recordings/..." -> "myco"
+        if (tenant) {
+          const { getKnownVocabulary } = await import('../core/rag.mjs');
+          vocab = await getKnownVocabulary(bucket, tenant);
+        }
+      } catch (err) {
+        logger?.warn?.(`Failed to load vocabulary: ${err.message}`);
+      }
+
       const plainText = turnsToPlainText(turns);
-      generatedMeta = await generateMetadata(plainText, ai, geminiModelName, logger);
+      generatedMeta = await generateMetadata(plainText, ai, geminiModelName, logger, {
+        knownTopics: vocab.topics,
+        knownParticipants: vocab.participants,
+      });
 
       // Rate limit
       await new Promise(resolve => setTimeout(resolve, 1000));
@@ -508,6 +552,19 @@ async function formatSingleTranscript(options) {
       ? preDetectedLanguages
       : (generatedMeta.languages || []);
 
+    // Merge AI-detected participants with transcript speaker labels
+    // AI participants fill gaps when speaker labels are generic ("Speaker 1")
+    let mergedParticipants = participants;
+    if (generatedMeta.participants && generatedMeta.participants.length > 0) {
+      const existingNames = new Set(participants.map(p => p.name.toLowerCase()));
+      for (const aiName of generatedMeta.participants) {
+        const name = typeof aiName === 'string' ? aiName : '';
+        if (name && !existingNames.has(name.toLowerCase())) {
+          mergedParticipants.push({ name: aiName, isHost: false });
+        }
+      }
+    }
+
     // Build output
     const slug = slugify(generatedMeta.title);
     const frontmatter = buildFrontmatter({
@@ -517,7 +574,8 @@ async function formatSingleTranscript(options) {
       date: meetingDate,
       duration: formatDuration(duration),
       languages,
-      participants,
+      topics: generatedMeta.topics || [],
+      participants: mergedParticipants,
       summary: generatedMeta.summary,
       aiGenerated: generatedMeta.aiGenerated
     });

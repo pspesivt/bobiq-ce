@@ -145,16 +145,36 @@ title: Weekly Team Standup
 type: Zoom Meeting
 date: 2025-01-12T14:30:00Z
 duration: 45m 32s
+languages:
+  - en-US
+topics:
+  - sprint-progress
+  - q1-blockers
+  - ci-pipeline-migration
 participants:
   - John Doe (host)
   - Jane Smith
 summary: "Team discussed sprint progress and blockers."
+ai_generated: true
 ---
 
 [00:00:12] John Doe: Good morning everyone...
 
 [00:01:45] Jane Smith: Thanks John...
 ```
+
+### Topic Extraction
+
+Topics are extracted during transcript formatting by `generateMetadata()` — the same Gemini call that produces the title and summary. This puts topic extraction at the metadata level, alongside other meeting metadata.
+
+**Vocabulary consistency**: `generateMetadata()` receives known topics from the embeddings index and instructs Gemini to reuse existing slugs when applicable. New slugs are only created for genuinely new themes.
+
+**Participant inference**: The same call also infers participant names from conversation context (self-introductions, name references). AI-detected names are merged with transcript speaker labels, filling gaps when labels are generic ("Speaker 1").
+
+Topics from frontmatter are used for:
+- RAG hybrid scoring (topic overlap signal)
+- Embedding enrichment (topic keywords in embedding text)
+- Ask tool question classification (extracted topics from vocabulary)
 
 ## GCS structure
 
