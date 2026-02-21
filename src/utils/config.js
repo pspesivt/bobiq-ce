@@ -71,6 +71,10 @@ function loadBotSetup(tenantId) {
 const TENANT_CACHE_TTL = 5 * 60 * 1000; // 5 minutes
 let _tenantCache = { data: null, ts: 0 };
 
+// Bot config GCS cache: per-tenant Map, 5min TTL
+/** @type {Map<string, { data: Object, ts: number }>} */
+const _botConfigGcsCache = new Map();
+
 /**
  * Load tenant registry from GCS config/tenants.json
  * @returns {Promise<Object>} Tenant registry (tenantId -> { bot_name, auto_notes })
@@ -88,17 +92,66 @@ async function loadTenants() {
 }
 
 /**
+ * Load bot setup config from GCS with 5min TTL per-tenant cache.
+ * GCS path: {tenant}/config/bot-setup.json
+ * @param {string} tenantId - Tenant ID
+ * @returns {Promise<Object|null>} Parsed config or null on 404/error
+ */
+async function loadBotSetupFromGcs(tenantId) {
+  if (!tenantId || tenantId === 'default') return null;
+
+  const now = Date.now();
+  const cached = _botConfigGcsCache.get(tenantId);
+  if (cached && (now - cached.ts) < TENANT_CACHE_TTL) {
+    return cached.data;
+  }
+
+  try {
+    const bucket = _getTenantBucket();
+    const gcsPath = `${tenantId}/config/bot-setup.json`;
+    const [content] = await bucket.file(gcsPath).download();
+    const data = JSON.parse(content.toString());
+    _botConfigGcsCache.set(tenantId, { data, ts: now });
+    return data;
+  } catch (err) {
+    // 404 or other error — return null (caller will use filesystem fallback)
+    if (err.code !== 404) {
+      console.warn(`[config] Failed to load bot config from GCS for ${tenantId}: ${err.message}`);
+    }
+    return null;
+  }
+}
+
+/**
+ * Clear bot config GCS cache.
+ * @param {string} [tenant] - Clear specific tenant, or all if omitted
+ */
+function clearBotConfigGcsCache(tenant) {
+  if (tenant) {
+    _botConfigGcsCache.delete(tenant);
+  } else {
+    _botConfigGcsCache.clear();
+  }
+}
+
+/**
  * Get full tenant configuration (registry entry + bot setup).
+ * GCS-first with filesystem fallback for bot setup.
  * @param {string} tenantId - Tenant ID (e.g. 'myco', 'globex')
  * @returns {Promise<{ tenantId: string, bot_name: string, botSetup: Object }>}
  */
 async function getTenantConfig(tenantId) {
   const tenants = await loadTenants();
   const entry = tenants[tenantId] || {};
+  // GCS first, filesystem fallback
+  let botSetup = await loadBotSetupFromGcs(tenantId);
+  if (!botSetup) {
+    botSetup = loadBotSetup(tenantId);
+  }
   return {
     tenantId: tenantId || 'default',
     bot_name: entry.bot_name || 'Atlas',
-    botSetup: loadBotSetup(tenantId)
+    botSetup,
   };
 }
 
@@ -109,22 +162,6 @@ async function getTenantConfig(tenantId) {
  */
 function resolveTenantFromMetadata(botMetadata) {
   return botMetadata?.tenant || 'default';
-}
-
-/**
- * Load bot image configuration from assets/send-bot-json.json
- * @returns {Object} Bot image config
- * @deprecated Use loadBotSetup() instead
- */
-function loadBotImage() {
-  try {
-    const imagePath = path.join(__dirname, '../../assets/send-bot-json.json');
-    const imageData = fs.readFileSync(imagePath, 'utf8');
-    return JSON.parse(imageData);
-  } catch (error) {
-    console.error('Error loading bot image config:', error.message);
-    return null;
-  }
 }
 
 /**
@@ -212,9 +249,9 @@ async function getAutoNotes(tenantId) {
 module.exports = {
   deepMerge,
   loadBotSetup,
-  loadBotImage,
   loadTenants,
   getTenantConfig,
+  clearBotConfigGcsCache,
   resolveTenantFromMetadata,
   getApiKey,
   getRegion,
