@@ -298,7 +298,7 @@ function createMcpServer() {
       recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
       filename: z.string().describe(
         'Filename to download. Static files: video.mp4, audio.mp3, transcript.json, participants.json, transcript.txt. ' +
-        'Notes files: notes-{protocol}.md where {protocol} matches the protocol name (e.g. notes-distilled.md, notes-detailed-notes.md, notes-executive-summary.md, notes-deep-notes.md, notes-bullshit.md). Any valid protocol name works.'
+        'Notes files: notes-{protocol}.md where {protocol} matches the protocol name (e.g. notes-distilled.md, notes-executive-summary.md, notes-deep-notes.md, notes-bullshit.md). Any valid protocol name works.'
       ),
     }),
     async (params) => {
@@ -532,14 +532,14 @@ function createMcpServer() {
     'Generate meeting notes using a specified protocol. Auto-generates distilled notes as prerequisite. Uses hybrid RAG for context from previous meetings. Use list_protocols to see available protocols.',
     withTenant({
       recording_path: z.string().describe('Recording path: YYYY/MM/DD/HHmmss-{id}'),
-      protocol: z.string().default('detailed-notes').describe('Protocol name (use list_protocols to see available options)'),
+      protocol: z.string().default('distilled').describe('Protocol name (use list_protocols to see available options)'),
       context: z.string().optional().describe('Additional context to include in the prompt'),
       force: z.boolean().optional().default(false).describe('Regenerate even if notes already exist for this protocol'),
     }),
     async (params) => {
       const tenant = getTenant(params);
       validatePath(params.recording_path);
-      const protocol = params.protocol || 'detailed-notes';
+      const protocol = params.protocol || 'distilled';
       const geminiApiKey = getGeminiApiKey();
 
       const result = await generateNotes({

@@ -27,7 +27,6 @@ src/
 assets/
   protocols/               Meeting notes protocol templates (bundled fallback; runtime loads from GCS)
     distilled.md           Foundation: compressed notes
-    detailed-notes.md      6-step exhaustive notes
     executive-summary.md   One-page summary
   tenants.example.json     Template/seed for init-infra.sh (runtime config in GCS)
   bot-setup.*.json         Per-tenant bot configuration
@@ -95,7 +94,6 @@ config/
     transcript.json, transcript.txt     (frontmatter includes topics: [...])
     metadata.json, participants.json
     notes-distilled.md                 Distilled meeting notes
-    notes-detailed-notes.md            Detailed meeting notes
     notes-executive-summary.md         Executive summary
 ```
 
@@ -142,7 +140,7 @@ Each tenant has `bot_name` and optional `auto_notes` (list of additional protoco
 {
   "acme": {
     "bot_name": "Acme Bot",
-    "auto_notes": ["detailed-notes", "executive-summary"]
+    "auto_notes": ["executive-summary"]
   }
 }
 ```

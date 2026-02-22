@@ -141,7 +141,7 @@ program
 program
   .command('notes [recording-path]')
   .description('Generate AI meeting notes (single recording or --backfill all)')
-  .option('--protocol <name>', 'Protocol (distilled, detailed-notes, executive-summary)', 'detailed-notes')
+  .option('--protocol <name>', 'Protocol (distilled, executive-summary)', 'distilled')
   .option('--tenant <id>', 'Tenant identifier', 'myco')
   .option('--backfill', 'Generate distilled notes + index ALL recordings missing them')
   .option('--force', 'Overwrite existing notes and re-index (use with --backfill)')

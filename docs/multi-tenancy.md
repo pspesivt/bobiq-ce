@@ -161,7 +161,7 @@ No Recall dashboard interaction needed. No manual PATCH of bot_config. The OAuth
 
 3. **Register tenant** in GCS `config/tenants.json` (handled by `add-tenant.sh`):
    ```json
-   "newtenant": { "bot_name": "NewBot Name", "auto_notes": ["detailed-notes", "executive-summary"] }
+   "newtenant": { "bot_name": "NewBot Name", "auto_notes": ["executive-summary"] }
    ```
 
 4. **Test**:
@@ -185,7 +185,6 @@ gs://bucket/
 │   └── recordings/2025/01/22/143000-abc123/   # Alex / Atlas
 │       ├── transcript.txt, transcript.json, metadata.json, ...
 │       ├── notes-distilled.md                 # Generated meeting notes
-│       ├── notes-detailed-notes.md
 │       └── notes-executive-summary.md
 ├── globex/
 │   ├── config/

@@ -91,7 +91,7 @@ Generate AI meeting notes for a single recording or backfill all:
 shrod notes <recording-path> [options]
 
 Options:
-  --protocol <name>  Protocol: distilled, detailed-notes, executive-summary (default: detailed-notes)
+  --protocol <name>  Protocol: distilled, executive-summary (default: distilled)
   --tenant <id>      Tenant identifier (default: myco)
   --backfill         Generate distilled notes + index ALL recordings missing them
   --bucket <name>    Override GCS_BUCKET_NAME
@@ -189,7 +189,6 @@ gs://bucket/{tenant}/recordings/YYYY/MM/DD/HHmmss-{recording-id}/
 ├── participants.json           # Participant list
 ├── transcript.txt              # Formatted output
 ├── notes-distilled.md          # Distilled meeting notes (generated)
-├── notes-detailed-notes.md     # Detailed meeting notes (generated)
 └── notes-executive-summary.md  # Executive summary (generated)
 ```
 

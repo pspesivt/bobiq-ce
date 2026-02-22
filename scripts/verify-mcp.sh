@@ -334,7 +334,6 @@ except:
     check "list_protocols executes" "$( [[ -n "$PROTOCOLS_BODY" ]] && echo true || echo false )"
     check "list_protocols returns content" "$( contains "$PROTOCOLS_BODY" "content" && echo true || echo false )"
     check "list_protocols has distilled" "$( contains "$PROTOCOLS_BODY" "distilled" && echo true || echo false )"
-    check "list_protocols has detailed-notes" "$( contains "$PROTOCOLS_BODY" "detailed-notes" && echo true || echo false )"
     check "list_protocols has executive-summary" "$( contains "$PROTOCOLS_BODY" "executive-summary" && echo true || echo false )"
 
     # ── 9. Tool Call Error Handling ───────────────────────
