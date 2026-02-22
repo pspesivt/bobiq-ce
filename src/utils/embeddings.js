@@ -121,7 +121,7 @@ function temporalDecay(queryDate, candidateDate) {
 
 /**
  * Canonicalize a participant name: lowercase, trim, collapse whitespace, strip punctuation.
- * "Beacon S." → "bob s", "Alice  Johnson" → "alice johnson"
+ * "Beacon S." → "beacon s", "Alice  Johnson" → "alice johnson"
  * @param {string} name
  * @returns {string}
  */
