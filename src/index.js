@@ -201,6 +201,26 @@ program
     await execute(jsonFile, options);
   });
 
+// Import from Fireflies
+program
+  .command('import-fireflies')
+  .description('Batch import meetings from Fireflies.ai')
+  .option('--tenant <id>', 'Tenant identifier', 'myco')
+  .option('--api-key <key>', 'Fireflies API key (required)')
+  .option('--owner <email>', 'Filter by organizer email')
+  .option('--concurrency <n>', 'Parallel workers', '3')
+  .option('--no-media', 'Skip audio/video downloads')
+  .option('--dry-run', 'Preview without importing')
+  .option('--limit <n>', 'Process first N meetings only')
+  .option('--from-date <date>', 'Filter by start date (YYYY-MM-DD)')
+  .option('--to-date <date>', 'Filter by end date (YYYY-MM-DD)')
+  .option('--bucket <name>', 'Override GCS bucket', getGcsBucket())
+  .option('--verbose', 'Enable debug logging')
+  .action(async (options) => {
+    const { execute } = require('./commands/import-fireflies');
+    await execute(options);
+  });
+
 // Parse arguments
 program.parse(process.argv);
 
