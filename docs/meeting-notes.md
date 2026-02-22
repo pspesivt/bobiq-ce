@@ -4,12 +4,11 @@ Server-side meeting notes generation with hybrid RAG over previous meetings and 
 
 ## Overview
 
-Three protocols produce different outputs from the same meeting transcript:
+Two protocols produce different outputs from the same meeting transcript:
 
 | Protocol | Purpose | Output Length | RAG Top-K |
 |----------|---------|--------------|-----------|
 | `distilled` | Compressed structured notes | Short (~500-1000 words) | 10 |
-| `detailed-notes` | Exhaustive 6-step meeting notes | Long (~2000-5000 words) | 20 |
 | `executive-summary` | One-page summary for non-attendees | Short (~300-500 words) | 5 |
 
 **`distilled` is the foundation layer.** It serves triple duty:
@@ -19,7 +18,7 @@ Three protocols produce different outputs from the same meeting transcript:
 
 **Topics are metadata, not protocol output.** Topics are extracted during transcript formatting (`generateMetadata()`) and stored in the transcript.txt YAML frontmatter — alongside title, summary, and languages. The distilled protocol no longer extracts topics; it produces notes only. Topics from frontmatter are used for RAG scoring and vocabulary consistency across meetings.
 
-When you request `detailed-notes` or `executive-summary`, `distilled` is auto-generated as a prerequisite if it doesn't exist.
+When you request `executive-summary`, `distilled` is auto-generated as a prerequisite if it doesn't exist.
 
 ## Automatic Generation
 
@@ -33,7 +32,7 @@ Notes are generated automatically whenever `transcript.txt` is written to GCS, v
 ```json
 {
   "myco": {
-    "auto_notes": ["detailed-notes", "executive-summary"]
+    "auto_notes": ["executive-summary"]
   }
 }
 ```
@@ -59,7 +58,7 @@ Generate meeting notes using a specified protocol.
 
 **Parameters:**
 - `recording_path` (required): `YYYY/MM/DD/HHmmss-{id}`
-- `protocol` (optional, default: `detailed-notes`): Protocol name
+- `protocol` (optional, default: `distilled`): Protocol name
 - `context` (optional): Additional context to include in the prompt
 
 **Behavior:**
@@ -71,7 +70,7 @@ Generate meeting notes using a specified protocol.
 
 **Example:**
 ```
-generate_notes(recording_path: "2026/02/15/140000-abc123", protocol: "detailed-notes")
+generate_notes(recording_path: "2026/02/15/140000-abc123", protocol: "executive-summary")
 ```
 
 ### `import_recording`
@@ -180,18 +179,6 @@ Remove a knowledge base document.
 Ultra-compressed structured notes grouped by topic. Notes-only output (no topic extraction — topics are sourced from transcript.txt frontmatter).
 
 Rules: abbreviations, notation (`->` `@` `//`), `[MM:SS]` timestamps, topic-grouped, zero filler.
-
-### `detailed-notes`
-
-6-step exhaustive protocol:
-1. Identify Participants (roles/affiliations)
-2. Build Structure (topic outline with time ranges)
-3. Review Key Speakers
-4. Phrase-by-Phrase Filling
-5. Gap Analysis
-6. Final Consolidation
-
-Output includes: Summary, Discussion Topics, Decisions, Action Items, Open Questions, Key Numbers & Dates, Next Steps.
 
 ### `executive-summary`
 
@@ -305,7 +292,7 @@ A special knowledge base document named `soul` defines the AI assistant's person
 
 **Behavior:**
 - Fetched separately via `fetchSoul()` in `rag.mjs`
-- Applied to **all protocols** (distilled, detailed-notes, executive-summary) — independent of the `rag: true` gate
+- Applied to **all protocols** (distilled, executive-summary) — independent of the `rag: true` gate
 - Excluded from the `{{knowledge_base}}` template variable (regular KB concatenation)
 - Still visible in `list_knowledge_base` output for management purposes
 - If missing, notes generate without a system instruction (graceful degradation)
@@ -487,7 +474,6 @@ config/
 {tenant}/recordings/YYYY/MM/DD/HHmmss-{id}/
   video.mp4, audio.mp3, transcript.json, transcript.txt
   notes-distilled.md
-  notes-detailed-notes.md
   notes-executive-summary.md
 ```
 

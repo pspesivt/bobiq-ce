@@ -10,7 +10,7 @@ Upgrade the Cloud Run MCP server to support `generate_notes` with protocol templ
 
 - [ ] All code changes committed and pushed
 - [ ] `.gcloudignore` contains `!assets/protocols/*.md` negation (protocol templates must be in build context)
-- [ ] `assets/protocols/` has at least: `distilled.md`, `detailed-notes.md`, `executive-summary.md`
+- [ ] `assets/protocols/` has at least: `distilled.md`, `executive-summary.md`
 - [ ] Note: `assets/protocols/` is the filesystem fallback layer. GCS protocols (`config/protocols/` for global, `{tenant}/config/protocols/` for tenant) take precedence at runtime.
 - [ ] `GEMINI_API_KEY` is in Secret Manager: `gcloud secrets versions access latest --secret=GEMINI_API_KEY --project="$GCP_PROJECT" | head -c 5`
 - [ ] `.env` has `GCP_PROJECT`, `GCS_BUCKET_NAME` set
@@ -87,11 +87,7 @@ Using Claude Code or any MCP client configured with the service URL and API key:
    - Protocol: `distilled`
    - Verify it generates `notes-distilled.md` and indexes the meeting
 
-2. Call `generate_notes` again with protocol: `detailed-notes`:
-   - Verify it auto-generates distilled prerequisite if missing
-   - Verify RAG context is included (check for `[RAG]` in output)
-
-3. Call `list_recordings` to verify other tools still work
+2. Call `list_recordings` to verify other tools still work
 
 ---
 
@@ -111,7 +107,7 @@ gcloud run services describe schrodinger-mcp \
 # Pull and inspect
 docker pull <image-url>
 docker run --rm <image-url> ls /app/assets/protocols/
-# Should list: distilled.md  detailed-notes.md  executive-summary.md
+# Should list: distilled.md  executive-summary.md
 ```
 
 If empty, the `.gcloudignore` fix didn't take effect. Verify the negation rule is present and rebuild.
@@ -136,7 +132,6 @@ git stash pop
 
 - [ ] Health endpoint returns `{"status":"ok"}`
 - [ ] `generate_notes` with protocol=distilled works
-- [ ] `generate_notes` with protocol=detailed-notes auto-generates distilled prerequisite
 - [ ] `generate_notes` returns "Unknown protocol" error for invalid protocol names
 - [ ] Other MCP tools (list_recordings, get_transcript) still function
 - [ ] Notes files appear at `{tenant}/recordings/.../notes-{protocol}.md` in GCS

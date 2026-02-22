@@ -134,7 +134,7 @@ When any pipeline writes `transcript.txt` to GCS, a separate Cloud Function (`ge
 {
   "myco": {
     "bot_name": "Atlas",
-    "auto_notes": ["detailed-notes", "executive-summary"]
+    "auto_notes": ["executive-summary"]
   }
 }
 ```

@@ -207,14 +207,14 @@ async function generateNotesInternal({
  * @param {string} opts.tenant - Tenant ID
  * @param {string} opts.recordingPath - Recording path (YYYY/MM/DD/HHmmss-{id})
  * @param {string} opts.geminiApiKey - Gemini API key
- * @param {string} [opts.protocol='detailed-notes'] - Protocol name
+ * @param {string} [opts.protocol='distilled'] - Protocol name
  * @param {string} [opts.context] - Additional context for prompt
  * @param {Function} opts.readGcsText - async (path) => string|null
  * @returns {Promise<{ notes?: string, log: string[], error?: string, topics?: string[] }>}
  */
 async function generateNotes({
   bucket, tenant, recordingPath, geminiApiKey,
-  protocol = 'detailed-notes', context, readGcsText, force,
+  protocol = 'distilled', context, readGcsText, force,
 }) {
   const prefix = `${tenant}/recordings/${recordingPath}/`;
   const output = [];
