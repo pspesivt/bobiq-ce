@@ -22,9 +22,9 @@ import {
   addKnowledgeBaseDoc,
   removeKnowledgeBaseDoc,
   ingestKnowledgeBase,
-  getKnownVocabulary,
 } from '../core/rag.mjs';
 import { generateNotes } from '../core/notes.mjs';
+import { importRecording } from '../core/import.mjs';
 import { updateBotImage } from '../core/bot-config.mjs';
 import {
   askQuestion,
@@ -44,13 +44,9 @@ if (!process.env.MCP_TRANSPORT) {
 
 const { createStorageClient, getBucket } = require('../utils/gcs.js');
 const { getGcsBucket, getGeminiApiKey, getGeminiModelName, getGcpProject } = require('../utils/config.js');
-const { buildGcsPath, checkGcsArtifacts } = require('../transcript/recall-downloader.js');
+const { buildGcsPath } = require('../transcript/recall-downloader.js');
 const {
   formatSingleTranscript,
-  generateMetadata,
-  buildFrontmatter,
-  slugify,
-  parseMeetingPlatform,
 } = require('../transcript/transcript-formatter.js');
 
 // ============================================================================
@@ -713,191 +709,62 @@ function createMcpServer() {
     }),
     async (params) => {
       const tenant = getTenant(params);
+      const geminiApiKey = getGeminiApiKey();
 
-      // --- Validate ---
-      if (!params.transcript || params.transcript.trim().length === 0) {
-        return textResult('Error: transcript is required and must not be empty.');
+      // Core import (transcript.txt + metadata.json + optional provider notes)
+      const result = await importRecording({
+        bucket, tenant,
+        transcript: params.transcript,
+        geminiApiKey,
+        title: params.title,
+        summary: params.summary,
+        date: params.date,
+        duration: params.duration,
+        participants: params.participants,
+        meetingUrl: params.meeting_url,
+        source: params.source,
+        language: params.language,
+      });
+
+      if (result.status === 'error') {
+        return textResult(`Error: ${result.error}`);
       }
 
-      let meetingDate;
-      if (params.date) {
-        meetingDate = new Date(params.date);
-        if (isNaN(meetingDate.getTime())) {
-          return textResult(`Error: invalid date format "${params.date}". Use ISO 8601 (e.g. 2025-12-15T14:00:00Z).`);
-        }
-      } else {
-        meetingDate = new Date();
-      }
-
-      // --- Generate recording ID & GCS path ---
-      const recordingId = `import-${meetingDate.getTime()}-${randomBytes(4).toString('hex')}`;
-      const gcsPath = buildGcsPath(meetingDate.toISOString(), recordingId, tenant);
-
-      // --- Idempotency: check if transcript.txt already exists ---
-      const existingTxt = await readGcsText(`${gcsPath}transcript.txt`);
-      if (existingTxt) {
-        // Extract recording_path from gcsPath: "{tenant}/recordings/{path}/" -> "{path}"
-        const recordingPath = gcsPath.replace(`${tenant}/recordings/`, '').replace(/\/$/, '');
+      if (result.status === 'already_exists') {
         return jsonResult({
           status: 'already_exists',
-          recording_path: recordingPath,
+          recording_path: result.recording_path,
           message: 'Recording already imported. Transcript exists at this path.',
-          preview: existingTxt.slice(0, 1000),
         });
       }
 
-      // --- Gemini metadata extraction (if title/summary not provided) ---
-      let title = params.title;
-      let summary = params.summary;
-      let aiGenerated = false;
-      let detectedLanguages = [];
-      let aiTopics = [];
-      let aiParticipants = [];
-
-      const needsAi = !title || !summary;
-      if (needsAi) {
-        const geminiApiKey = getGeminiApiKey();
-        if (geminiApiKey) {
-          try {
-            const { GoogleGenAI } = require('@google/genai');
-            const ai = new GoogleGenAI({ apiKey: geminiApiKey });
-            const modelName = getGeminiModelName();
-
-            // Load vocabulary for topic/participant coherence
-            let vocab = { topics: [], participants: [] };
-            try {
-              vocab = await getKnownVocabulary(bucket, tenant);
-            } catch (vocabErr) {
-              console.warn('Failed to load vocabulary:', vocabErr.message);
-            }
-
-            const meta = await generateMetadata(params.transcript, ai, modelName, console, {
-              knownTopics: vocab.topics,
-              knownParticipants: vocab.participants,
-            });
-            if (!title) title = meta.title;
-            if (!summary) summary = meta.summary;
-            aiGenerated = meta.aiGenerated;
-            detectedLanguages = meta.languages || [];
-            // Store topics and AI participants for frontmatter
-            aiTopics = meta.topics || [];
-            aiParticipants = meta.participants || [];
-          } catch (err) {
-            console.warn('Gemini metadata extraction failed:', err.message);
-          }
-        }
-      }
-
-      // Fallbacks
-      if (!title) title = 'Meeting Recording';
-      if (!summary) summary = 'Transcript of recorded meeting.';
-
-      const languages = detectedLanguages.length > 0
-        ? detectedLanguages
-        : [params.language];
-
-      // --- Build transcript.txt ---
-      const platform = parseMeetingPlatform(params.meeting_url);
-      const participantList = (params.participants || []).map(name => ({ name, isHost: false }));
-
-      // Merge AI-detected participants with user-provided list
-      if (aiParticipants.length > 0) {
-        const existingNames = new Set(participantList.map(p => p.name.toLowerCase()));
-        for (const aiName of aiParticipants) {
-          if (!existingNames.has(aiName.toLowerCase())) {
-            participantList.push({ name: aiName, isHost: false });
-          }
-        }
-      }
-
-      const frontmatter = buildFrontmatter({
-        title,
-        slug: slugify(title),
-        type: platform,
-        date: meetingDate.toISOString(),
-        duration: params.duration || 'Unknown',
-        languages,
-        topics: aiTopics,
-        participants: participantList,
-        summary,
-        aiGenerated,
-      });
-
-      const transcriptTxt = frontmatter + '\n\n' + params.transcript;
-
-      // --- Build metadata.json ---
-      const artifacts = ['transcript.txt'];
-      const metadata = {
-        recording: {
-          id: recordingId,
-          started_at: meetingDate.toISOString(),
-          created_at: new Date().toISOString(),
-        },
-        bot: null,
-        languages,
-        import: {
-          source: params.source || 'external',
-          meeting_url: params.meeting_url || null,
-          title_provided: !!params.title,
-          summary_provided: !!params.summary,
-          participants_provided: !!(params.participants && params.participants.length > 0),
-          ai_metadata: aiGenerated,
-        },
-        download_info: {
-          downloaded_at: new Date().toISOString(),
-          gcs_path: gcsPath,
-          artifacts,
-        },
-      };
-
-      // --- Media upload URL (if requested) ---
-      let uploadUrl = null;
-      let targetMediaFile = null;
+      // Media upload URL (MCP-specific: client uploads via signed URL)
       if (params.media_filename) {
         const ext = '.' + params.media_filename.split('.').pop().toLowerCase();
-        targetMediaFile = UPLOAD_EXTENSIONS[ext];
+        const targetMediaFile = UPLOAD_EXTENSIONS[ext];
         if (!targetMediaFile) {
           return textResult(`Unsupported media file type: ${ext}. Supported: ${Object.keys(UPLOAD_EXTENSIONS).join(', ')}`);
         }
 
         const contentType = CONTENT_TYPES[ext] || 'application/octet-stream';
-        const file = bucket.file(`${gcsPath}${targetMediaFile}`);
+        const file = bucket.file(`${result.gcsPath}${targetMediaFile}`);
         const [url] = await file.getSignedUrl({
           version: 'v4',
           action: 'write',
-          expires: Date.now() + 60 * 60 * 1000, // 1 hour
+          expires: Date.now() + 60 * 60 * 1000,
           contentType,
         });
-        uploadUrl = url;
-        artifacts.push(targetMediaFile);
-      }
-
-      // --- Save to GCS ---
-      await Promise.all([
-        bucket.file(`${gcsPath}transcript.txt`).save(transcriptTxt, { contentType: 'text/plain' }),
-        bucket.file(`${gcsPath}metadata.json`).save(JSON.stringify(metadata, null, 2), { contentType: 'application/json' }),
-      ]);
-
-      // --- Build response ---
-      const recordingPath = gcsPath.replace(`${tenant}/recordings/`, '').replace(/\/$/, '');
-
-      const result = {
-        status: 'imported',
-        recording_path: recordingPath,
-        title,
-        artifacts,
-        ai_metadata: aiGenerated,
-      };
-
-      if (uploadUrl) {
-        const contentType = CONTENT_TYPES['.' + params.media_filename.split('.').pop().toLowerCase()] || 'application/octet-stream';
-        result.upload_url = uploadUrl;
+        result.upload_url = url;
         result.upload_instructions = `Upload media with: curl -X PUT -H "Content-Type: ${contentType}" -T "${params.media_filename}" "<upload_url>"`;
+        result.artifacts.push(targetMediaFile);
       }
+
+      // Clean up internal fields before returning
+      delete result.gcsPath;
 
       result.next_steps = [
         'Notes will be auto-generated when the Cloud Function detects transcript.txt.',
-        `Or generate manually: generate_notes(recording_path: "${recordingPath}")`,
+        `Or generate manually: generate_notes(recording_path: "${result.recording_path}")`,
       ];
 
       return jsonResult(result);
