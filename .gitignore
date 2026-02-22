@@ -31,5 +31,19 @@ assets/bot-setup.*.json
 scripts/.patch-calendar-*
 tenant-keys.txt
 .sandbox/
-.claude/plans/*
-.claude/skills/*
+.claude/
+
+# Internal tools (not for open-source distribution)
+send-bot.html
+connect-calendar.html
+
+# Development sandbox
+sandbox/
+
+# Tenant-specific bot avatars (managed via bot-config command, not tracked)
+assets/img/
+assets/heisenberg-jpeg.b64
+assets/send-bot-json*.json
+
+# Firebase
+.firebaserc
