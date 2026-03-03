@@ -62,7 +62,7 @@ function getBaseUrlV2(region) {
 // ============================================================================
 
 /**
- * Verify Svix webhook signature (same pattern as project codebase).
+ * Verify Svix webhook signature.
  * Svix signs with HMAC-SHA256 over "{msg_id}.{timestamp}.{body}".
  */
 function verifyWebhookSignature(body, headers, secret) {

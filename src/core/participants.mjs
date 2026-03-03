@@ -142,7 +142,7 @@ For each name in the participant list below, determine the canonical form:
 
 1. **Merge duplicates**: Group name variations that refer to the same person.
    Prefer the fullest, most formal version as canonical.
-   Examples: "Tom" + "John Smith" → "John Smith"; "Sandip" + "Maria Garcia" → "Maria Garcia"
+   Examples: "John" + "John Smith" → "John Smith"; "Maria" + "Maria Garcia" → "Maria Garcia"
 
 2. **Transliterations**: Merge Cyrillic/Latin variants of the same name.
    Example: "Иван Петров" + "Ivan Petrov" → pick one consistent form

@@ -2,7 +2,7 @@
  * Recall.ai Recording Downloader
  *
  * Downloads all recordings from Recall.ai and uploads to GCS.
- * Modified from project codebase to accept injected storage client.
+ * Accepts injected storage client.
  */
 
 const { getRegion, resolveTenantFromMetadata } = require('../utils/config');

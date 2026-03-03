@@ -4,7 +4,7 @@
  * Converts Recall.ai transcript JSON to human-readable text format
  * with YAML frontmatter and Gemini-generated title/summary.
  *
- * Modified from project codebase to accept injected storage client.
+ * Accepts injected storage client.
  */
 
 // @google/genai loaded via dynamic import() inside async functions (CJS compat)

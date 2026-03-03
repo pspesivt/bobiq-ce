@@ -301,7 +301,7 @@ A special knowledge base document named `soul` defines the AI assistant's person
 
 | Tenant | Soul (AI) | Principal (Human) |
 |--------|-----------|-------------------|
-| myco | Atlas — AI Executive Assistant | Pavel Spesivtsev profile |
+| myco | Atlas — AI Executive Assistant | Owner profile |
 | globex | Beacon — AI Executive Assistant | Jordan Park profile |
 
 **Creating a soul for a new tenant:**
